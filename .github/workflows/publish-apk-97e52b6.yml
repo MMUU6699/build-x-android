@@ -1,0 +1,41 @@
+name: Publish verified Build X performance APK
+on:
+  push:
+    branches: [codex/publish-apk-97e52b6]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'MMUU6699/build-x-android'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      APP: BuildX-Performance-release.apk
+      TAG: v1.4.1-performance-97e52b6
+      SOURCE: 97e52b651f6dcf1213cb1adf4eb538c8dfad2d90
+      SHA256: 6d56c344ba3153c3fa9ebc851f08abe50b11effbaafe410612851c449f7f867d
+    steps:
+      - name: Publish the original signed APK from build 52327844811
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download 52327844811 --repo "$GITHUB_REPOSITORY" --name BuildX-release
+          mv app-release.apk "$APP"
+          echo "$SHA256  $APP" | sha256sum -c -
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SOURCE" --prerelease \
+              --title "Build X 1.4.1 · Chat performance preview" \
+              --notes "Android test build (version code 105), signed with the CI debug key. The signature differs from the previous preview. Back up unsynced data before uninstalling any prior version.
+
+          SHA-256: $SHA256" "$APP"
+          fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].url'
+      - name: Verify the public download without credentials
+        run: |
+          set -euo pipefail
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$APP"
+          echo "$url"
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors "$url" -o downloaded.apk
+          echo "$SHA256  downloaded.apk" | sha256sum -c -
