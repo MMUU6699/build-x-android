@@ -106,6 +106,9 @@ import app.buildx.chat.data.model.StagedAttachment
 import app.buildx.chat.ui.chat.ChatBidiFormatter
 import app.buildx.chat.ui.chat.ChatComposer
 import app.buildx.chat.ui.chat.DmMotionHost
+import app.buildx.chat.ui.chat.DmBackdropSource
+import app.buildx.chat.ui.chat.WithDmBackdrop
+import androidx.compose.ui.layout.onSizeChanged
 import app.buildx.chat.ui.chat.ChatFocusedMessageMenuOverlay
 import app.buildx.chat.ui.chat.ChatHeader
 import app.buildx.chat.ui.chat.ChatListItem
@@ -355,10 +358,13 @@ fun DmConversationScreen(
     val extraTopBannerDp = (if (isSearchActive) 48.dp else 0.dp) +
         (if (detail?.pinnedMessage != null) 46.dp else 0.dp)
     val stableListTopPadding = statusBarTopDp + 72.dp + extraTopBannerDp + 8.dp
-    // Message viewport applies navAndImeInsets directly; keep bottom content padding stable
-    // against transient reply/edit/typing bars so sending never causes a LazyColumn jump.
-    val stableListBottomPadding = 72.dp
-    val fabBottomOffset = 78.dp
+    // Exclude the keyboard from the measured chrome. Reserve the growing
+    // reply panel and multiline field even when the list is bottom pinned.
+    var composerHeight by remember(conversationId) { mutableIntStateOf(0) }
+    var replyJump by remember(conversationId) { mutableStateOf<String?>(null) }
+    val stableListBottomPadding = if (composerHeight == 0) 66.dp else
+        with(density) { composerHeight.toDp() + 10.dp }
+    val fabBottomOffset = stableListBottomPadding + 6.dp
     val openChatInfoAction = remember(onOpenChatInfo) {
         {
             if (onOpenChatInfo != null) {
@@ -439,225 +445,236 @@ fun DmConversationScreen(
                     }
                 )
         ) {
-            ChatWallpaperLayer(
-                config = uiState.activeDmWallpaper,
-                isDark = colors.isDark,
-                fallbackBackground = chatColors.pageBackground,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .zIndex(0f)
-            )
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .zIndex(1f)
-                    .windowInsetsPadding(navAndImeInsets)
-                    .clipToBounds()
-            ) {
-                ChatMessageList(
-                    items = listItems,
-                    listState = listState,
-                    chatColors = chatColors,
-                    isLoadingInitial = uiState.isDmMessagesLoading,
-                    isPaginating = uiState.isDmPaginating,
-                    hasMoreMessages = uiState.hasMoreDmMessages,
-                    activeMenuMessageId = activeMenuItem?.message?.id,
-                    justSentClientTempIds = uiState.justSentClientTempIds,
-                    reduceMotion = reduceMotion,
-                    buildMenuItems = buildMenuForItem,
-                    onLoadOlderMessages = onLoadOlderMessages,
-                    onConsumeJustSent = onConsumeJustSent,
-                    onMessageTap = { msg ->
-                        if (activeMenuMessageId != null) {
-                            dismissActiveMenu()
-                        } else if (msg.localSendStatus == DmSendStatus.FAILED) {
-                            onRetryFailedMessage(msg)
-                        }
-                    },
-                    onMessageLongPress = { msg ->
-                        val hasMenu = msg.deletedAt == null || msg.senderId != currentUserId
-                        if (hasMenu) {
-                            activeMenuMessageId = msg.id
-                            if (activeMenuAnchorInWindow == null) {
-                                val fallbackBounds = rootBoundsInWindow ?: Rect(0f, 0f, 1080f, 1920f)
-                                val centerY = (fallbackBounds.top + fallbackBounds.bottom) * 0.5f
-                                val centerX = (fallbackBounds.left + fallbackBounds.right) * 0.5f
-                                activeMenuAnchorInWindow = Rect(centerX - 120f, centerY - 32f, centerX + 120f, centerY + 32f)
-                            }
-                        }
-                    },
-                    onMessageLongPressWithBounds = { msgItem, anchorInWindow, maxBubbleWidth ->
-                        val msg = msgItem.message
-                        val hasMenu = msg.deletedAt == null || msg.senderId != currentUserId
-                        if (hasMenu) {
-                            activeMenuMessageId = msg.id
-                            activeMenuAnchorInWindow = anchorInWindow
-                            activeMenuMaxBubbleWidth = maxBubbleWidth
-                        }
-                    },
-                    onToggleReaction = onToggleReaction,
-                    onImageClick = { msg -> viewerMessage = msg },
-                    onRetryFailedMessage = onRetryFailedMessage,
-                    onDismissMenu = dismissActiveMenu,
-                    onSwipeToReply = onReplyToMessage,
-                    onViewProfileClick = onProfileClick,
-                    topContentPadding = stableListTopPadding,
-                    bottomContentPadding = stableListBottomPadding,
-                    scrollToBottomFabBottomOffset = fabBottomOffset,
-                    jumpToMessageId = jumpToMessageId,
-                    onConsumeJumpToMessage = onConsumeJumpToMessage,
-                    highlightedMessageId = activeSearchHighlightId,
-                    todayOverride = todayOverride,
-                    composerFlightBoundsInWindow = composerBoundsInWindow,
-                    lastOptimisticMessageId = uiState.lastOptimisticMessageId,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-
-            Column(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .zIndex(10f)
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to chatColors.pageBackground.copy(alpha = 0.95f),
-                            0.72f to chatColors.pageBackground.copy(alpha = 0.78f),
-                            1.0f to Color.Transparent
-                        )
-                    )
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(bottom = 12.dp)
-            ) {
-                ChatHeader(
-                    state = headerState,
-                    chatColors = chatColors,
-                    isListScrolled = isListScrolled,
-                    reduceMotion = reduceMotion,
-                    onBackClick = onBackClick,
-                    onPillClick = openChatInfoAction,
-                    onViewProfileClick = {
-                        val handle = peerIntro?.handle ?: headerState.peerHandle
-                        if (isDirect && !handle.isNullOrBlank()) {
-                            onProfileClick(handle)
-                        }
-                    },
-                    onOpenInfoClick = openChatInfoAction,
-                    onOpenWallpaperClick = onOpenWallpaperClick,
-                    onTogglePinConversation = onTogglePinConversation,
-                    onToggleMuteConversation = onToggleMuteConversation
-                )
-
-                AnimatedVisibility(
-                    visible = isSearchActive,
-                    enter = expandVertically(ChatMotion.layoutGestureSpring()) + fadeIn(ChatMotion.interactiveSpring()),
-                    exit = shrinkVertically(ChatMotion.layoutGestureSpring()) + fadeOut(ChatMotion.fastOutBezierTween(140))
-                ) {
-                    DmInChatSearchBar(
-                        query = inChatSearchQuery,
-                        onQueryChange = { inChatSearchQuery = it },
-                        matchCount = searchMatchMessageIds.size,
-                        currentMatchIndex = searchMatchIndex,
-                        onPrevMatch = {
-                            if (searchMatchMessageIds.isNotEmpty()) {
-                                val nextIdx = (searchMatchIndex + 1) % searchMatchMessageIds.size
-                                searchMatchIndex = nextIdx
-                                val targetId = searchMatchMessageIds[nextIdx]
-                                val rowIdx = listItems.indexOfFirst {
-                                    it is ChatListItem.MessageItem && it.message.id == targetId
-                                }
-                                if (rowIdx >= 0) {
-                                    coroutineScope.launch { listState.animateScrollToItem(rowIdx) }
-                                }
-                            }
-                        },
-                        onNextMatch = {
-                            if (searchMatchMessageIds.isNotEmpty()) {
-                                val prevIdx = if (searchMatchIndex - 1 < 0) searchMatchMessageIds.lastIndex else searchMatchIndex - 1
-                                searchMatchIndex = prevIdx
-                                val targetId = searchMatchMessageIds[prevIdx]
-                                val rowIdx = listItems.indexOfFirst {
-                                    it is ChatListItem.MessageItem && it.message.id == targetId
-                                }
-                                if (rowIdx >= 0) {
-                                    coroutineScope.launch { listState.animateScrollToItem(rowIdx) }
-                                }
-                            }
-                        },
-                        onClose = {
-                            isSearchActive = false
-                            inChatSearchQuery = ""
-                            searchMatchIndex = 0
-                        }
-                    )
-                }
-
-                detail?.pinnedMessage?.let { pinned ->
-                    DmPinnedMessageBanner(
-                        pinnedMessage = pinned,
-                        onUnpinClick = { onTogglePinMessage(pinned.id) }
-                    )
-                }
-            }
-
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .zIndex(10f)
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to Color.Transparent,
-                            0.32f to chatColors.pageBackground.copy(alpha = 0.78f),
-                            1.0f to chatColors.pageBackground.copy(alpha = 0.95f)
-                        )
-                    )
-                    .padding(top = 12.dp)
-                    .windowInsetsPadding(navAndImeInsets)
-            ) {
-                AnimatedVisibility(
-                    visible = uiState.dmTypingUserIds.isNotEmpty() && !uiState.isVoiceListening,
-                    enter = fadeIn(ChatMotion.interactiveSpring()) + expandVertically(ChatMotion.layoutGestureSpring()),
-                    exit = fadeOut(ChatMotion.fastOutBezierTween(140)) + shrinkVertically(ChatMotion.layoutGestureSpring())
-                ) {
-                    DmBottomTypingPill(
-                        chatColors = chatColors,
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
-                    )
-                }
-
-                if (uiState.isVoiceListening) {
-                    VoiceDictationBar(
-                        amplitudes = uiState.voiceAmplitudes,
-                        recognizedText = uiState.voicePartialTranscript,
-                        onCancel = onCancelVoiceDictation,
-                        onConfirm = onConfirmVoiceTranscript,
+            WithDmBackdrop {
+                DmBackdropSource {
+                    ChatWallpaperLayer(
+                        config = uiState.activeDmWallpaper,
+                        isDark = colors.isDark,
+                        fallbackBackground = chatColors.pageBackground,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .fillMaxSize()
+                            .zIndex(0f)
                     )
-                } else {
-                    ChatComposer(
-                        text = uiState.dmComposerText,
-                        onTextChange = onComposerTextChange,
-                        stagedAttachments = uiState.dmStagedAttachments,
-                        onRemoveAttachment = onRemoveStagedAttachment,
-                        replyingTo = uiState.dmReplyingToMessage,
-                        onCancelReply = onCancelReply,
-                        editing = uiState.dmEditingMessage,
-                        onCancelEdit = onCancelEdit,
-                        onAttachClick = {
-                            selectedAttachmentUris = emptySet()
-                            isAttachmentSheetOpen = true
-                            onLoadRecentImages()
-                        },
-                        onSendClick = onSendMessage,
-                        onVoiceDictationClick = onVoiceDictationClick,
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(1f)
+                            .windowInsetsPadding(navAndImeInsets)
+                            .clipToBounds()
+                    ) {
+                        ChatMessageList(
+                            items = listItems,
+                            listState = listState,
+                            chatColors = chatColors,
+                            isLoadingInitial = uiState.isDmMessagesLoading,
+                            isPaginating = uiState.isDmPaginating,
+                            hasMoreMessages = uiState.hasMoreDmMessages,
+                            activeMenuMessageId = activeMenuItem?.message?.id,
+                            justSentClientTempIds = uiState.justSentClientTempIds,
+                            reduceMotion = reduceMotion,
+                            buildMenuItems = buildMenuForItem,
+                            onLoadOlderMessages = onLoadOlderMessages,
+                            onConsumeJustSent = onConsumeJustSent,
+                            onMessageTap = { msg ->
+                                if (activeMenuMessageId != null) {
+                                    dismissActiveMenu()
+                                } else if (msg.localSendStatus == DmSendStatus.FAILED) {
+                                    onRetryFailedMessage(msg)
+                                }
+                            },
+                            onMessageLongPress = { msg ->
+                                val hasMenu = msg.deletedAt == null || msg.senderId != currentUserId
+                                if (hasMenu) {
+                                    activeMenuMessageId = msg.id
+                                    if (activeMenuAnchorInWindow == null) {
+                                        val fallbackBounds = rootBoundsInWindow ?: Rect(0f, 0f, 1080f, 1920f)
+                                        val centerY = (fallbackBounds.top + fallbackBounds.bottom) * 0.5f
+                                        val centerX = (fallbackBounds.left + fallbackBounds.right) * 0.5f
+                                        activeMenuAnchorInWindow = Rect(centerX - 120f, centerY - 32f, centerX + 120f, centerY + 32f)
+                                    }
+                                }
+                            },
+                            onMessageLongPressWithBounds = { msgItem, anchorInWindow, maxBubbleWidth ->
+                                val msg = msgItem.message
+                                val hasMenu = msg.deletedAt == null || msg.senderId != currentUserId
+                                if (hasMenu) {
+                                    activeMenuMessageId = msg.id
+                                    activeMenuAnchorInWindow = anchorInWindow
+                                    activeMenuMaxBubbleWidth = maxBubbleWidth
+                                }
+                            },
+                            onToggleReaction = onToggleReaction,
+                            onImageClick = { msg -> viewerMessage = msg },
+                            onRetryFailedMessage = onRetryFailedMessage,
+                            onDismissMenu = dismissActiveMenu,
+                            onSwipeToReply = onReplyToMessage,
+                            onViewProfileClick = onProfileClick,
+                            topContentPadding = stableListTopPadding,
+                            bottomContentPadding = stableListBottomPadding,
+                            scrollToBottomFabBottomOffset = fabBottomOffset,
+                            jumpToMessageId = replyJump ?: jumpToMessageId,
+                            onConsumeJumpToMessage = {
+                                if (replyJump != null) replyJump = null else onConsumeJumpToMessage()
+                            },
+                            highlightedMessageId = activeSearchHighlightId,
+                            todayOverride = todayOverride,
+                            composerFlightBoundsInWindow = composerBoundsInWindow,
+                            lastOptimisticMessageId = uiState.lastOptimisticMessageId,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                }
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .zIndex(10f)
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to chatColors.pageBackground.copy(alpha = 0.95f),
+                                0.72f to chatColors.pageBackground.copy(alpha = 0.78f),
+                                1.0f to Color.Transparent
+                            )
+                        )
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(bottom = 12.dp)
+                ) {
+                    ChatHeader(
+                        state = headerState,
                         chatColors = chatColors,
+                        isListScrolled = isListScrolled,
                         reduceMotion = reduceMotion,
-                        onInputBoundsChanged = { composerBoundsInWindow = it }
+                        onBackClick = onBackClick,
+                        onPillClick = openChatInfoAction,
+                        onViewProfileClick = {
+                            val handle = peerIntro?.handle ?: headerState.peerHandle
+                            if (isDirect && !handle.isNullOrBlank()) {
+                                onProfileClick(handle)
+                            }
+                        },
+                        onOpenInfoClick = openChatInfoAction,
+                        onOpenWallpaperClick = onOpenWallpaperClick,
+                        onTogglePinConversation = onTogglePinConversation,
+                        onToggleMuteConversation = onToggleMuteConversation
                     )
+
+                    AnimatedVisibility(
+                        visible = isSearchActive,
+                        enter = expandVertically(ChatMotion.layoutGestureSpring()) + fadeIn(ChatMotion.interactiveSpring()),
+                        exit = shrinkVertically(ChatMotion.layoutGestureSpring()) + fadeOut(ChatMotion.fastOutBezierTween(140))
+                    ) {
+                        DmInChatSearchBar(
+                            query = inChatSearchQuery,
+                            onQueryChange = { inChatSearchQuery = it },
+                            matchCount = searchMatchMessageIds.size,
+                            currentMatchIndex = searchMatchIndex,
+                            onPrevMatch = {
+                                if (searchMatchMessageIds.isNotEmpty()) {
+                                    val nextIdx = (searchMatchIndex + 1) % searchMatchMessageIds.size
+                                    searchMatchIndex = nextIdx
+                                    val targetId = searchMatchMessageIds[nextIdx]
+                                    val rowIdx = listItems.indexOfFirst {
+                                        it is ChatListItem.MessageItem && it.message.id == targetId
+                                    }
+                                    if (rowIdx >= 0) {
+                                        coroutineScope.launch { listState.animateScrollToItem(rowIdx) }
+                                    }
+                                }
+                            },
+                            onNextMatch = {
+                                if (searchMatchMessageIds.isNotEmpty()) {
+                                    val prevIdx = if (searchMatchIndex - 1 < 0) searchMatchMessageIds.lastIndex else searchMatchIndex - 1
+                                    searchMatchIndex = prevIdx
+                                    val targetId = searchMatchMessageIds[prevIdx]
+                                    val rowIdx = listItems.indexOfFirst {
+                                        it is ChatListItem.MessageItem && it.message.id == targetId
+                                    }
+                                    if (rowIdx >= 0) {
+                                        coroutineScope.launch { listState.animateScrollToItem(rowIdx) }
+                                    }
+                                }
+                            },
+                            onClose = {
+                                isSearchActive = false
+                                inChatSearchQuery = ""
+                                searchMatchIndex = 0
+                            }
+                        )
+                    }
+
+                    detail?.pinnedMessage?.let { pinned ->
+                        DmPinnedMessageBanner(
+                            pinnedMessage = pinned,
+                            onUnpinClick = { onTogglePinMessage(pinned.id) }
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .zIndex(10f)
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to Color.Transparent,
+                                0.50f to chatColors.pageBackground.copy(alpha = 0.04f),
+                                1.0f to chatColors.pageBackground.copy(alpha = 0.24f)
+                            )
+                        )
+                        .windowInsetsPadding(navAndImeInsets)
+                        .onSizeChanged { composerHeight = it.height }
+                ) {
+                    AnimatedVisibility(
+                        visible = uiState.dmTypingUserIds.isNotEmpty() && !uiState.isVoiceListening,
+                        enter = fadeIn(ChatMotion.interactiveSpring()) + expandVertically(ChatMotion.layoutGestureSpring()),
+                        exit = fadeOut(ChatMotion.fastOutBezierTween(140)) + shrinkVertically(ChatMotion.layoutGestureSpring())
+                    ) {
+                        DmBottomTypingPill(
+                            chatColors = chatColors,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
+                        )
+                    }
+
+                    if (uiState.isVoiceListening) {
+                        VoiceDictationBar(
+                            amplitudes = uiState.voiceAmplitudes,
+                            recognizedText = uiState.voicePartialTranscript,
+                            onCancel = onCancelVoiceDictation,
+                            onConfirm = onConfirmVoiceTranscript,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    } else {
+                        ChatComposer(
+                            text = uiState.dmComposerText,
+                            onTextChange = onComposerTextChange,
+                            stagedAttachments = uiState.dmStagedAttachments,
+                            onRemoveAttachment = onRemoveStagedAttachment,
+                            replyingTo = uiState.dmReplyingToMessage,
+                            onCancelReply = onCancelReply,
+                            onReplyPreviewClick = { id ->
+                                if (listItems.any { it is ChatListItem.MessageItem && it.message.id == id }) {
+                                    replyJump = id
+                                }
+                            },
+                            editing = uiState.dmEditingMessage,
+                            onCancelEdit = onCancelEdit,
+                            onAttachClick = {
+                                selectedAttachmentUris = emptySet()
+                                isAttachmentSheetOpen = true
+                                onLoadRecentImages()
+                            },
+                            onSendClick = onSendMessage,
+                            onVoiceDictationClick = onVoiceDictationClick,
+                            chatColors = chatColors,
+                            reduceMotion = reduceMotion,
+                            onInputBoundsChanged = { composerBoundsInWindow = it }
+                        )
+                    }
                 }
             }
         }

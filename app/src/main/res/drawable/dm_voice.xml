@@ -1,0 +1,8 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="72" android:viewportHeight="72">
+    <!-- Static voice state from voice_and_video, frame 0. -->
+    <group android:translateX="36" android:translateY="37.75">
+        <path android:fillColor="#FFFFFFFF" android:pathData="M0,-29.75 C-6,-29.75 -10.855,-24.89 -10.855,-18.895 V-0.475 C-10.855,5.52 -6,10.38 0,10.38 C6,10.38 10.855,5.52 10.855,-0.475 V-18.895 C10.855,-24.89 6,-29.75 0,-29.75 Z"/>
+        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="5.8" android:strokeLineCap="round" android:pathData="M-20,0.25 C-20,12.25 -11,19.75 0,19.75 C11,19.75 20,12.25 20,0.25 M0,20.655 V27.875"/>
+    </group>
+</vector>

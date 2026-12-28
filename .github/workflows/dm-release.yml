@@ -32,6 +32,16 @@ jobs:
           name: BuildX-release
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
-      - name: Test send motion
-        run: bash gradlew -Dorg.gradle.java.home="$JAVA_HOME" :app:testDebugUnitTest --tests '*DmSendMotionTest' --console=plain
+      - name: Test composer and send motion
+        env:
+          DM_CAPTURE_DIR: ${{ runner.temp }}/composer
+        run: bash gradlew -Dorg.gradle.java.home="$JAVA_HOME" :app:testDebugUnitTest --tests '*DmSendMotionTest' --tests '*DmComposerTest' --console=plain
 
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Composer-checks
+          path: |
+            ${{ runner.temp }}/composer/*.png
+            app/build/test-results/testDebugUnitTest/TEST-*DmComposerTest.xml
+          if-no-files-found: ignore
