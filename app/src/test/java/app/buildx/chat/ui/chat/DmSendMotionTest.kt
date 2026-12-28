@@ -25,6 +25,23 @@ class DmSendMotionTest {
         ))
     }
 
+    @Test fun keyboardAndTrayStayAtOneHeight() {
+        for (keyboard in 0..920 step 10) {
+            assertEquals(920, keyboard + dmTrayVisibleHeight(920, keyboard, 1800))
+        }
+        assertEquals(0, dmTrayVisibleHeight(920, 980, 1000))
+        assertEquals(400, dmTrayVisibleHeight(920, -30, 400))
+    }
+
+    @Test fun timestampsSurviveHistoryCacheEviction() {
+        for (second in 0L..2100L) {
+            val iso = java.time.Instant.ofEpochSecond(second).toString()
+            assertEquals(second * 1000, ChatMessageMapper.parseInstantMillis(iso))
+        }
+        assertEquals(0L, ChatMessageMapper.parseInstantMillis("1970-01-01T00:00:00Z"))
+        assertEquals(null, ChatMessageMapper.parseInstantMillis("invalid"))
+    }
+
     @Test fun settlesAtActualSize() {
         assertEquals(0.94f, DmSendMotion.scale(0f), 0.0001f)
         assertEquals(1f, DmSendMotion.scale(1f), 0f)

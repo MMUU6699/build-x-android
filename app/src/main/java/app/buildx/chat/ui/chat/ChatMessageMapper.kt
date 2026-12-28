@@ -357,6 +357,10 @@ object ChatMessageMapper {
             p.userId to p.lastReadAt?.let(::parseInstantMillis)
         }
 
+        // Reuse one local timestamp for grouping, date boundaries and the time label.
+        val timeFormat = DateTimeFormatter.ofPattern("HH:mm", locale)
+        val millis = messages.map { parseInstantMillis(it.createdAt) }
+        val localTimes = millis.map { time -> time?.let { Instant.ofEpochMilli(it).atZone(zoneId) } }
         val chronologicalItems = ArrayList<ChatListItem>(messages.size + 8)
 
         if (isDirect && peerIntro != null) {
@@ -370,13 +374,12 @@ object ChatMessageMapper {
             val prev = messages.getOrNull(i - 1)
             val next = messages.getOrNull(i + 1)
 
-            val msgMillis = parseInstantMillis(msg.createdAt)
-            val prevMillis = prev?.let { parseInstantMillis(it.createdAt) }
-            val nextMillis = next?.let { parseInstantMillis(it.createdAt) }
-
-            val msgDay = msgMillis?.let { Instant.ofEpochMilli(it).atZone(zoneId).toLocalDate() }
-            val prevDay = prevMillis?.let { Instant.ofEpochMilli(it).atZone(zoneId).toLocalDate() }
-            val nextDay = nextMillis?.let { Instant.ofEpochMilli(it).atZone(zoneId).toLocalDate() }
+            val msgMillis = millis[i]
+            val prevMillis = millis.getOrNull(i - 1)
+            val nextMillis = millis.getOrNull(i + 1)
+            val msgDay = localTimes[i]?.toLocalDate()
+            val prevDay = localTimes.getOrNull(i - 1)?.toLocalDate()
+            val nextDay = localTimes.getOrNull(i + 1)?.toLocalDate()
 
             if (prev == null || msgDay != prevDay) {
                 val dayKey = msgDay?.toString() ?: msg.createdAt.take(10)
@@ -472,7 +475,7 @@ object ChatMessageMapper {
                 ?: participant?.handle?.trim()?.takeIf { it.isNotBlank() }
                 ?: participant?.username?.trim()?.takeIf { it.isNotBlank() }
             val senderIsVerified = msg.senderIsVerified || (participant?.isVerified == true)
-            val formattedTime = formatShortTime(msg.createdAt, zoneId, locale)
+            val formattedTime = localTimes[i]?.format(timeFormat).orEmpty()
             val isNewlyInserted = msg.id in newlyInsertedIds ||
                 (msg.clientTempId != null && msg.clientTempId in newlyInsertedIds)
             val reactions = reactionsByMessageId[msg.id]
@@ -736,9 +739,17 @@ object ChatMessageMapper {
         return out
     }
 
-    fun parseInstantMillis(iso: String): Long? = runCatching {
-        Instant.parse(iso).toEpochMilli()
-    }.getOrNull()
+    // The same timestamps recur in server merges, read receipts and history mapping.
+    private val timestampCache = object : LinkedHashMap<String, Long>(256, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?) = size > 2048
+    }
+
+    fun parseInstantMillis(iso: String): Long? {
+        synchronized(timestampCache) { timestampCache[iso]?.let { return it } }
+        val millis = runCatching { Instant.parse(iso).toEpochMilli() }.getOrNull() ?: return null
+        synchronized(timestampCache) { timestampCache[iso] = millis }
+        return millis
+    }
 
     fun mergeParticipantReadState(
         currentParticipants: List<DmParticipant>,

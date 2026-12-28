@@ -7,13 +7,11 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -70,6 +68,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -123,24 +122,38 @@ fun ChatComposer(
     onInputBoundsChanged: ((Rect) -> Unit)? = null,
     applyImeInsets: Boolean = false,
     onEmojiClick: (() -> Unit)? = null,
-    onReplyPreviewClick: (String) -> Unit = {}
+    onReplyPreviewClick: (String) -> Unit = {},
+    currentText: (() -> String)? = null
 ) {
+    val draft = currentText?.invoke() ?: text
     val colors = BuildXTheme.colors
     val strings = BuildXTheme.strings
     val haptic = LocalHapticFeedback.current
     val focusRequester = remember { FocusRequester() }
     val fieldBounds = remember { mutableStateOf<Rect?>(null) }
     val lineBounds = remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    val ime = WindowInsets.ime
+    val navBars = WindowInsets.navigationBars
+    val density = LocalDensity.current
+    var trayHeight by remember { mutableStateOf(254.dp) }
+    var switchingToKeyboard by remember { mutableStateOf(false) }
     var emojiOpen by remember { mutableStateOf(false) }
-    var editor by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+    LaunchedEffect(switchingToKeyboard) {
+        if (switchingToKeyboard) {
+            // Release the placeholder even if a hardware keyboard suppresses the IME.
+            kotlinx.coroutines.delay(400)
+            switchingToKeyboard = false
+        }
+    }
+    var editor by remember { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
     // Keep IME composition/selection locally. The view model remains authoritative
     // when sending, editing, restoring a draft or accepting a transcript.
-    val value = if (editor.text == text) editor else TextFieldValue(text, TextRange(text.length))
+    val value = if (editor.text == draft) editor else TextFieldValue(draft, TextRange(draft.length))
     if (editor !== value) SideEffect { editor = value }
     BackHandler(enabled = emojiOpen) { emojiOpen = false }
 
     val keyboard = LocalSoftwareKeyboardController.current
-    val hasContent = text.isNotBlank() || stagedAttachments.isNotEmpty()
+    val hasContent = draft.isNotBlank() || stagedAttachments.isNotEmpty()
     val showSend = hasContent || editing != null
     val hint = if (colors.isDark) Color(0xFF8997A5) else Color(0xFF858A84)
     val icons = if (colors.isDark) Color(0xFFABB6C2) else Color(0xFF8E959B)
@@ -152,11 +165,11 @@ fun ChatComposer(
             keyboard?.show()
         }
     }
-    val isTextRtl = remember(text, strings.isRtl) {
-        isRtlText(text, defaultRtl = strings.isRtl)
+    val isTextRtl = remember(draft, strings.isRtl) {
+        isRtlText(draft, defaultRtl = strings.isRtl)
     }
-    val hasLeadingArabic = remember(text) {
-        text.firstOrNull { !it.isWhitespace() }?.let { ch ->
+    val hasLeadingArabic = remember(draft) {
+        draft.firstOrNull { !it.isWhitespace() }?.let { ch ->
             val dir = Character.getDirectionality(ch)
             dir == Character.DIRECTIONALITY_RIGHT_TO_LEFT ||
                 dir == Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC ||
@@ -164,7 +177,7 @@ fun ChatComposer(
                 dir == Character.DIRECTIONALITY_RIGHT_TO_LEFT_OVERRIDE
         } ?: false
     }
-    val effectiveInputRtl = if (text.isEmpty()) strings.isRtl else (hasLeadingArabic || isTextRtl)
+    val effectiveInputRtl = if (draft.isEmpty()) strings.isRtl else (hasLeadingArabic || isTextRtl)
 
     val target = editing ?: replyingTo
     val panel = target?.let { message ->
@@ -245,10 +258,14 @@ fun ChatComposer(
                             .clickable {
                                 if (onEmojiClick != null) onEmojiClick()
                                 else if (emojiOpen) {
+                                    switchingToKeyboard = true
                                     emojiOpen = false
                                     focusRequester.requestFocus()
                                     keyboard?.show()
                                 } else {
+                                    val current = ime.getBottom(density) - navBars.getBottom(density)
+                                    if (current > 0) trayHeight = with(density) { current.toDp() }
+                                    switchingToKeyboard = false
                                     keyboard?.hide()
                                     emojiOpen = true
                                 }
@@ -264,8 +281,8 @@ fun ChatComposer(
                                     if (open) "Keyboard" else "Emoji", Modifier.size(28.dp), tint = icons)
                             }
                         }
-                        // Center: Multi-line text field with automatic TextDirection.ContentOrLtr
-                        // and safe horizontal padding so Arabic text never collides with icons
+                        // Center: Multi-line draft field with automatic TextDirection.ContentOrLtr
+                        // and safe horizontal padding so Arabic draft never collides with icons
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -278,21 +295,14 @@ fun ChatComposer(
                                 ),
                             contentAlignment = Alignment.CenterStart
                         ) {
-                            val placeholderAlpha by animateFloatAsState(
-                                targetValue = if (text.isEmpty()) 1f else 0f,
-                                animationSpec = tween(if (reduceMotion) 0 else ChatMotion.PlaceholderFadeMs),
-                                label = "composer_placeholder_alpha"
-                            )
-                            if (text.isEmpty() || placeholderAlpha > 0.01f) {
+                            if (draft.isEmpty()) {
                                 Text(
                                     text = stringResource(R.string.dm_composer_placeholder),
                                     color = hint,
                                     style = ChatTypography.composerPlaceholder.copy(fontSize = 18.sp, lineHeight = 24.sp),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .graphicsLayer { alpha = placeholderAlpha },
+                                    modifier = Modifier.fillMaxWidth(),
                                     textAlign = if (strings.isRtl) TextAlign.Right else TextAlign.Left
                                 )
                             }
@@ -304,7 +314,7 @@ fun ChatComposer(
                                     value = value,
                                     onValueChange = { updated ->
                                         editor = updated
-                                        if (text != updated.text) onTextChange(updated.text)
+                                        if (draft != updated.text) onTextChange(updated.text)
                                     },
                                     minLines = 1,
                                     maxLines = 6,
@@ -330,6 +340,7 @@ fun ChatComposer(
                                         .pointerInput(emojiOpen) {
                                             if (emojiOpen) awaitEachGesture {
                                                 awaitFirstDown(requireUnconsumed = false)
+                                                switchingToKeyboard = true
                                                 emojiOpen = false
                                                 keyboard?.show()
                                             }
@@ -342,8 +353,8 @@ fun ChatComposer(
                         val clipTime = if (reduceMotion) 0 else 100
                         androidx.compose.animation.AnimatedVisibility(
                             visible = !showSend,
-                            enter = fadeIn(tween(clipTime)) + expandHorizontally(tween(clipTime)),
-                            exit = fadeOut(tween(clipTime)) + shrinkHorizontally(tween(clipTime))
+                            enter = fadeIn(tween(clipTime)),
+                            exit = fadeOut(tween(clipTime))
                         ) {
                             Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onAttachClick),
                                 contentAlignment = Alignment.Center) {
@@ -359,7 +370,7 @@ fun ChatComposer(
                                 // attachment icon returns. Wrapped drafts use the full field.
                                 fieldBounds.value?.let { field ->
                                     val line = lineBounds.value
-                                    val source = if (text.isNotBlank() && line != null && line.second > line.first) {
+                                    val source = if (draft.isNotBlank() && line != null && line.second > line.first) {
                                         Rect(field.left + line.first, field.top, field.left + line.second, field.bottom)
                                     } else field
                                     onInputBoundsChanged?.invoke(source)
@@ -369,12 +380,9 @@ fun ChatComposer(
                     }
                 }
             }
-            if (emojiOpen) {
-                // The screen already consumes the IME inset. Do not reserve the same height twice.
-                val ime = WindowInsets.ime
-                val density = LocalDensity.current
-                val keyboardHeight = with(density) { ime.getBottom(this).toDp() }
-                val tray = (254.dp - keyboardHeight).coerceAtLeast(0.dp)
+            if (emojiOpen || switchingToKeyboard) {
+                // Consume only the missing part of the keyboard. Keep the picker grid
+                // measured at its final height throughout the IME animation.
                 val latestInsert by rememberUpdatedState<(String) -> Unit>({ emoji ->
                     val selection = value.selection
                     val next = value.text.replaceRange(selection.min, selection.max, emoji)
@@ -382,11 +390,22 @@ fun ChatComposer(
                     onTextChange(next)
                 })
                 AndroidView(
-                    modifier = Modifier.fillMaxWidth().height(tray).clipToBounds()
-                        .background(chatColors.pageBackground).testTag("dm_emoji_tray"),
+                    modifier = Modifier.fillMaxWidth().clipToBounds()
+                        .layout { measurable, constraints ->
+                            val keyboard = ime.getBottom(this) - navBars.getBottom(this)
+                            val target = trayHeight.roundToPx()
+                            val shown = dmTrayVisibleHeight(target, keyboard, constraints.maxHeight)
+                            val picker = measurable.measure(constraints.copy(minHeight = target, maxHeight = target))
+                            layout(picker.width, shown) { picker.place(0, 0) }
+                        }
+                        .background(chatColors.pageBackground)
+                        .then(if (emojiOpen) Modifier.testTag("dm_emoji_tray") else Modifier),
                     factory = { context ->
-                        EmojiPickerView(context).apply {
-                            setOnEmojiPickedListener { latestInsert(it.emoji) }
+                        val theme = if (colors.isDark) android.R.style.Theme_Material_NoActionBar
+                            else android.R.style.Theme_Material_Light_NoActionBar
+                        val themed = android.view.ContextThemeWrapper(context, theme)
+                        EmojiPickerView(themed).apply {
+                            setOnEmojiPickedListener { if (emojiOpen) latestInsert(it.emoji) }
                         }
                     }
                 )
@@ -573,3 +592,8 @@ private fun PreviewChatComposerDarkTypingRtl() {
         }
     }
 }
+
+
+// Insets exclude the navigation bar, which is already consumed by the chat root.
+internal fun dmTrayVisibleHeight(targetPx: Int, keyboardPx: Int, availablePx: Int): Int =
+    (targetPx - keyboardPx.coerceAtLeast(0)).coerceIn(0, availablePx)

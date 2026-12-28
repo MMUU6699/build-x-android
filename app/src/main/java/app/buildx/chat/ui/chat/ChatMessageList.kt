@@ -117,35 +117,24 @@ fun ChatMessageList(
 
     // Track newly arrived received messages to animate them only when user is viewing bottom
     // (never animate initial load or paginated older history).
-    var seenKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var newlyReceivedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var initialized by remember { mutableStateOf(false) }
-    var unreadWhileScrolledUp by remember { mutableIntStateOf(0) }
+    var previousHead by remember(listState) { mutableStateOf<String?>(null) }
+    var newlyReceivedKeys by remember(listState) { mutableStateOf<Set<String>>(emptySet()) }
+    var initialized by remember(listState) { mutableStateOf(false) }
+    var unreadWhileScrolledUp by remember(listState) { mutableIntStateOf(0) }
 
-    val currentMessageKeys = remember(items) {
-        items.filterIsInstance<ChatListItem.MessageItem>().map { it.stableKey }
-    }
-
-    LaunchedEffect(currentMessageKeys) {
-        if (!initialized) {
-            if (currentMessageKeys.isNotEmpty()) {
-                seenKeys = currentMessageKeys.toHashSet()
-                initialized = true
-            }
-            return@LaunchedEffect
+    val newest = items.firstOrNull() as? ChatListItem.MessageItem
+    LaunchedEffect(listState, newest?.stableKey, items.isEmpty()) {
+        val previous = previousHead
+        previousHead = newest?.stableKey
+        initialized = items.isNotEmpty()
+        // Deleting the newest message exposes an older one. Only treat it as
+        // an arrival if the previous head is still in the list.
+        if (newest != null && !newest.isOwn && previous != null &&
+            items.any { it.stableKey == previous }
+        ) {
+            if (isAtBottom) newlyReceivedKeys = newlyReceivedKeys + newest.stableKey
+            else unreadWhileScrolledUp += 1
         }
-
-        val newestItem = items.firstOrNull() as? ChatListItem.MessageItem
-        if (newestItem != null && newestItem.stableKey !in seenKeys) {
-            if (!newestItem.isOwn) {
-                if (isAtBottom) {
-                    newlyReceivedKeys = newlyReceivedKeys + newestItem.stableKey
-                } else {
-                    unreadWhileScrolledUp += 1
-                }
-            }
-        }
-        seenKeys = seenKeys + currentMessageKeys
     }
 
     LaunchedEffect(isAtBottom) {
@@ -239,10 +228,10 @@ fun ChatMessageList(
 
                     when (item) {
                         is ChatListItem.MessageItem -> {
-                            val tempId = item.message.clientTempId
+                            val tempId = item.message.clientTempId ?: item.message.id
                             val isJustSent = item.isOwn && (
                                 item.isNewlyInserted ||
-                                    (tempId != null && (tempId in justSentClientTempIds || tempId == lastOptimisticMessageId))
+                                    tempId in justSentClientTempIds || tempId == lastOptimisticMessageId
                                 )
                             val isNewlyReceived = !item.isOwn && item.stableKey in newlyReceivedKeys
                             val isThisMenuOpen = activeMenuMessageId == item.message.id
@@ -255,10 +244,7 @@ fun ChatMessageList(
                                 isJustSent = isJustSent,
                                 isNewlyReceived = isNewlyReceived,
                                 reduceMotion = reduceMotion,
-                                onConsumeJustSent = {
-                                    val consumeId = tempId ?: lastOptimisticMessageId?.takeIf { it == item.message.id }
-                                    if (consumeId != null) onConsumeJustSent(consumeId)
-                                },
+                                onConsumeJustSent = { onConsumeJustSent(tempId) },
                                 onConsumeNewlyReceived = {
                                     newlyReceivedKeys = newlyReceivedKeys - item.stableKey
                                 },

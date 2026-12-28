@@ -12,7 +12,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import android.os.Build
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -84,6 +83,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.IntrinsicMeasurable
 import androidx.compose.ui.layout.IntrinsicMeasureScope
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasurePolicy
 import androidx.compose.ui.layout.MeasureResult
@@ -334,7 +334,9 @@ fun ChatMessageRow(
         animationSpec = if (reduceMotion) snap() else ChatMotion.interactiveSpring(),
         label = "row_dim_alpha"
     )
-    var bubbleBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
+    // Keep the live coordinates, resolving a window rectangle only on demand.
+    val bubbleCoordinates = remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val destination = remember(isJustSent) { mutableStateOf<Rect?>(null) }
 
     ChatBubbleEntryWrapper(
         isOwn = item.isOwn,
@@ -342,7 +344,7 @@ fun ChatMessageRow(
         isNewlyReceived = isNewlyReceived,
         reduceMotion = reduceMotion,
         composerFlightBoundsInWindow = composerFlightBoundsInWindow,
-        bubbleBoundsInWindow = bubbleBoundsInWindow,
+        destination = destination,
         onConsumeJustSent = onConsumeJustSent,
         onConsumeNewlyReceived = onConsumeNewlyReceived,
         modifier = modifier
@@ -398,7 +400,7 @@ fun ChatMessageRow(
                                 sendFlightProgressProvider = sendFlightProgressProvider,
                                 onBubbleTap = onBubbleTap,
                                 onBubbleLongPress = {
-                                    val captured = bubbleBoundsInWindow
+                                    val captured = bubbleCoordinates.value?.takeIf { it.isAttached }?.boundsInWindow()
                                     if (onBubbleLongPressWithBounds != null && captured != null) {
                                         onBubbleLongPressWithBounds(captured, maxBubbleWidth)
                                     } else {
@@ -410,7 +412,12 @@ fun ChatMessageRow(
                                 onReplyPreviewClick = onReplyPreviewClick,
                                 onReactionClick = onReactionClick,
                                 onSenderProfileClick = onSenderProfileClick,
-                                onBubbleBoundsChanged = { bounds -> bubbleBoundsInWindow = bounds }
+                                onBubblePositioned = { coords ->
+                                    bubbleCoordinates.value = coords
+                                    if (isJustSent && !reduceMotion && destination.value == null) {
+                                        destination.value = coords.boundsInWindow().takeUnless { it.isEmpty }
+                                    }
+                                }
                             )
                         }
                     }
@@ -427,7 +434,7 @@ private fun ChatBubbleEntryWrapper(
     isNewlyReceived: Boolean,
     reduceMotion: Boolean,
     composerFlightBoundsInWindow: Rect?,
-    bubbleBoundsInWindow: Rect?,
+    destination: androidx.compose.runtime.State<Rect?>,
     onConsumeJustSent: () -> Unit,
     onConsumeNewlyReceived: () -> Unit,
     modifier: Modifier = Modifier,
@@ -439,15 +446,6 @@ private fun ChatBubbleEntryWrapper(
         Animatable(if ((isJustSent || isNewlyReceived) && !reduceMotion) 0f else 1f)
     }
     val source = remember(isJustSent) { composerFlightBoundsInWindow }
-    val destination = remember(isJustSent) { mutableStateOf<Rect?>(null) }
-    // Capture the first untransformed placement. Never feed animated coordinates
-    // back into the trajectory when the composer collapses or another send lands.
-    if (isJustSent && destination.value == null && bubbleBoundsInWindow != null &&
-        !bubbleBoundsInWindow.isEmpty
-    ) {
-        androidx.compose.runtime.SideEffect { destination.value = bubbleBoundsInWindow }
-    }
-
     LaunchedEffect(isJustSent, isNewlyReceived, reduceMotion) {
         if (reduceMotion) {
             animProgress.snapTo(1f)
@@ -482,9 +480,7 @@ private fun ChatBubbleEntryWrapper(
     val fallbackXPx = with(density) { ChatMotion.SendLiftStartTranslationX.toPx() }
     val receiveSlidePx = with(density) { ChatMotion.ReceiveEntrySlideY.toPx() }
 
-    val target = destination.value
     val fallback = Offset(if (isOwn xor isScreenRtl) -fallbackXPx else fallbackXPx, fallbackYPx)
-    val delta = target?.let { DmSendMotion.displacement(source, it, density.density, fallback) }
 
     val graphicsModifier = if (reduceMotion || (!isJustSent && !isNewlyReceived && !animProgress.isRunning)) {
         Modifier
@@ -498,7 +494,8 @@ private fun ChatBubbleEntryWrapper(
                 translationY = 0f
                 alpha = 1f
             } else if (isJustSent) {
-                val scale = DmSendMotion.scale(p)
+                val delta = destination.value?.let { DmSendMotion.displacement(source, it, density.density, fallback) }
+                val scale = if (delta == null) 1f else DmSendMotion.scale(p)
                 scaleX = scale
                 scaleY = scale
                 translationX = (delta?.x ?: 0f) * (1f - p)
@@ -539,7 +536,7 @@ internal fun ChatBubbleCard(
     onReplyPreviewClick: (String) -> Unit = {},
     onReactionClick: (String) -> Unit = {},
     onSenderProfileClick: (String) -> Unit = {},
-    onBubbleBoundsChanged: ((Rect) -> Unit)? = null,
+    onBubblePositioned: ((LayoutCoordinates) -> Unit)? = null,
     isForegroundOverlay: Boolean = false
 ) {
     val msg = item.message
@@ -585,10 +582,10 @@ internal fun ChatBubbleCard(
                 scaleY = focusScale
             }
             .then(
-                if (onBubbleBoundsChanged != null) {
+                if (onBubblePositioned != null) {
                     Modifier.onGloballyPositioned { coords ->
                         if (coords.isAttached) {
-                            onBubbleBoundsChanged(coords.boundsInWindow())
+                            onBubblePositioned(coords)
                         }
                     }
                 } else {
@@ -1939,8 +1936,10 @@ private fun ChatSwipeToReplyContainer(
     val colors = BuildXTheme.colors
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val haptic = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
     val offsetAnim = remember { Animatable(0f) }
+    var dragOffset by remember { mutableFloatStateOf(0f) }
+    var dragging by remember { mutableStateOf(false) }
+    val offset = remember { derivedStateOf { if (dragging) dragOffset else offsetAnim.value } }
     var rawDragPx by remember { mutableFloatStateOf(0f) }
     var hasTriggeredHaptic by remember { mutableStateOf(false) }
 
@@ -1949,10 +1948,10 @@ private fun ChatSwipeToReplyContainer(
     val triggerPx = with(density) { ChatDimens.SwipeReplyTriggerDp.toPx() }
 
     val isThresholdCrossed by remember(triggerPx) {
-        derivedStateOf { offsetAnim.value >= triggerPx }
+        derivedStateOf { offset.value >= triggerPx }
     }
     val showReplyBadge by remember {
-        derivedStateOf { offsetAnim.value > 2f }
+        derivedStateOf { offset.value > 2f }
     }
     val thresholdScaleBoost = remember { Animatable(0f) }
     val thresholdRotationKick = remember { Animatable(0f) }
@@ -2021,9 +2020,8 @@ private fun ChatSwipeToReplyContainer(
             hasTriggeredHaptic = false
         }
 
-        scope.launch {
-            offsetAnim.snapTo(visualOffset)
-        }
+        dragOffset = visualOffset
+        dragging = true
     }
 
     Box(
@@ -2033,22 +2031,20 @@ private fun ChatSwipeToReplyContainer(
                 state = draggableState,
                 orientation = Orientation.Horizontal,
                 enabled = enabled,
+                onDragStarted = {
+                    rawDragPx = offsetAnim.value
+                    dragOffset = rawDragPx
+                    dragging = true
+                },
                 onDragStopped = {
-                    val shouldReply = offsetAnim.value >= triggerPx || rawDragPx >= triggerPx
+                    val shouldReply = rawDragPx >= triggerPx
                     rawDragPx = 0f
                     hasTriggeredHaptic = false
-                    if (shouldReply) {
-                        onSwipeToReply()
-                    }
-                    scope.launch {
-                        if (reduceMotion) {
-                            offsetAnim.snapTo(0f)
-                        } else {
-                            offsetAnim.animateTo(
-                                targetValue = 0f,
-                                animationSpec = ChatMotion.layoutGestureSpring()
-                            )
-                        }
+                    if (shouldReply) onSwipeToReply()
+                    offsetAnim.snapTo(if (reduceMotion) 0f else dragOffset)
+                    dragging = false
+                    if (!reduceMotion) {
+                        offsetAnim.animateTo(0f, ChatMotion.layoutGestureSpring())
                     }
                 }
             )
@@ -2059,7 +2055,7 @@ private fun ChatSwipeToReplyContainer(
                     .align(Alignment.CenterStart)
                     .padding(start = 10.dp)
                     .graphicsLayer {
-                        val current = offsetAnim.value
+                        val current = offset.value
                         val progress = (current / triggerPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
                         val badgeScale = (0.55f + (0.45f * progress) + thresholdScaleBoost.value).coerceAtLeast(0.4f)
                         val dragRotation = (1f - progress) * -28f
@@ -2090,7 +2086,7 @@ private fun ChatSwipeToReplyContainer(
         Box(
             modifier = Modifier
                 .graphicsLayer {
-                    val current = offsetAnim.value
+                    val current = offset.value
                     translationX = if (isRtl) -current else current
                 }
                 .fillMaxWidth()
@@ -2227,18 +2223,12 @@ fun ChatFocusedMessageMenuOverlay(
                 detectTapGestures(onTap = { onDismiss() })
             }
     ) {
-        // 1. Protective Backdrop Dim Scrim (paired with 1-pass RenderEffect blur on background scaffold)
+        // One dim layer keeps the selected message legible without a full-screen blur.
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = focusAnim.value }
-                .background(
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        Color.Black.copy(alpha = 0.24f)
-                    } else {
-                        Color.Black.copy(alpha = 0.44f)
-                    }
-                )
+                .background(Color.Black.copy(alpha = 0.46f))
         )
 
         // 2. Foreground-Sharp Selected Bubble (razor-sharp, no blur, 1.02f focus lift)

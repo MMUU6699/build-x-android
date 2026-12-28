@@ -214,7 +214,16 @@ fun BuildXRoot(
     viewModel: BuildXViewModel = viewModel(),
     navController: NavHostController = rememberNavController()
 ) {
-    val uiState by viewModel.uiState.collectAsState()
+    val fullState = viewModel.uiState.collectAsState()
+    // Draft keystrokes only invalidate ChatComposer. The VM retains the full
+    // synchronous value for sending, voice input, editing and restoration.
+    val uiState by remember(fullState) {
+        androidx.compose.runtime.derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
+            val state = fullState.value
+            if (state.activeDmConversationId == null) state
+            else state.copy(dmComposerText = "", dmDraftsByConversation = emptyMap())
+        }
+    }
     val context = LocalContext.current
     val activeEntry by navController.currentBackStackEntryAsState()
     LaunchedEffect(activeEntry) {
@@ -1142,6 +1151,7 @@ fun BuildXRoot(
                             onRetryFailedMessage = { msg -> viewModel.retryFailedDmMessage(conversationId, msg) },
                             onLoadOlderMessages = { viewModel.loadOlderDmMessages(conversationId) },
                             onConsumeJustSent = { tempId -> viewModel.consumeJustSentAnimation(tempId) },
+                            currentDmText = { fullState.value.dmComposerText },
                             onComposerTextChange = { text -> viewModel.onDmComposerTextChanged(text) },
                             onAddStagedAttachment = { att -> viewModel.addDmStagedAttachment(att) },
                             onRemoveStagedAttachment = { att -> viewModel.removeDmStagedAttachment(att) },

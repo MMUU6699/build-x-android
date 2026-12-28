@@ -62,20 +62,16 @@ class DmComposerTest {
             view = LocalView.current
             BuildXTheme(appearance = AppAppearance.DARK) {
                 Box(Modifier.fillMaxWidth().height(370.dp).testTag("scene")) {
-                    WithDmBackdrop {
-                        DmBackdropSource {
-                            Box(Modifier.fillMaxSize().background(Color(0xff101c28)))
-                            Box(Modifier.align(Alignment.BottomStart).width(92.dp).height(42.dp)
-                                .background(Color(0xff274c76)))
-                        }
-                        ChatComposer(text.value, { text.value = it }, emptyList(), {},
-                            reply.value, { reply.value = null }, null, {}, {},
-                            onSendClick = { sent = text.value; text.value = ""; reply.value = null },
-                            onVoiceDictationClick = { recording = true },
-                            chatColors = BuildXTheme.colors.toChatColors(), reduceMotion = false,
-                            modifier = Modifier.align(Alignment.BottomCenter),
-                            onReplyPreviewClick = { jumped = it })
-                    }
+                    Box(Modifier.fillMaxSize().background(Color(0xff101c28)))
+                    Box(Modifier.align(Alignment.BottomStart).width(92.dp).height(42.dp)
+                        .background(Color(0xff274c76)))
+                    ChatComposer("", { text.value = it }, emptyList(), {},
+                        reply.value, { reply.value = null }, null, {}, {},
+                        onSendClick = { sent = text.value; text.value = ""; reply.value = null },
+                        onVoiceDictationClick = { recording = true },
+                        chatColors = BuildXTheme.colors.toChatColors(), reduceMotion = false,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                        currentText = { text.value }, onReplyPreviewClick = { jumped = it })
                 }
             }
         }
@@ -110,6 +106,10 @@ class DmComposerTest {
         capture("multiline")
         compose.onNodeWithTag("dm_field").performTextClearance()
         compose.onNodeWithContentDescription("Emoji").performClick()
+        compose.onNodeWithTag("dm_emoji_tray").assertIsDisplayed()
+        compose.onNodeWithTag("dm_field").performTextInput("👍")
+        compose.onNodeWithTag("dm_send").performClick()
+        compose.runOnIdle { assertEquals("👍", sent) }
         compose.onNodeWithTag("dm_emoji_tray").assertIsDisplayed()
         compose.onNodeWithContentDescription("Keyboard").performClick()
         compose.onNodeWithTag("dm_emoji_tray").assertDoesNotExist()
