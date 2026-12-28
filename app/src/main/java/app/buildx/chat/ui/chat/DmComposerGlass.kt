@@ -42,8 +42,13 @@ internal fun DmBackdropSource(content: @Composable BoxScope.() -> Unit) {
     val capture = if (source == null) Modifier else Modifier
         .onGloballyPositioned { source.origin = it.positionInRoot() }
         .drawWithContent {
-            source.layer.record { this@drawWithContent.drawContent() }
-            drawLayer(source.layer)
+            // Software snapshots and some remote displays cannot draw RenderNodes.
+            if (drawContext.canvas.nativeCanvas.isHardwareAccelerated) {
+                source.layer.record { this@drawWithContent.drawContent() }
+                drawLayer(source.layer)
+            } else {
+                drawContent()
+            }
         }
     Box(Modifier.fillMaxSize().then(capture), content = content)
 }
@@ -63,8 +68,12 @@ internal fun DmComposerGlass(dark: Boolean, modifier: Modifier, content: @Compos
             Box(Modifier.matchParentSize().onGloballyPositioned { position = it.positionInRoot() }
                 .graphicsLayer { renderEffect = blur }
                 .drawBehind {
-                    val offset = source.origin - position
-                    translate(offset.x, offset.y) { drawLayer(source.layer) }
+                    if (drawContext.canvas.nativeCanvas.isHardwareAccelerated) {
+                        val offset = source.origin - position
+                        translate(offset.x, offset.y) { drawLayer(source.layer) }
+                    } else {
+                        drawRect(ink)
+                    }
                 })
         }
         Box(Modifier.matchParentSize().background(

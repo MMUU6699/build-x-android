@@ -34,10 +34,11 @@ class DmComposerTest {
         val dest = System.getenv("DM_CAPTURE_DIR") ?: return
         // Robolectric has no hardware frame commit callback for WindowCapture.
         val region = compose.onNodeWithTag("scene").fetchSemanticsNode().boundsInRoot
+        val bottomBand = minOf(region.height.toInt(), (region.width * .39f).toInt())
         val bitmap = compose.runOnIdle {
-            Bitmap.createBitmap(region.width.toInt(), region.height.toInt(), Bitmap.Config.ARGB_8888).also {
+            Bitmap.createBitmap(region.width.toInt(), bottomBand, Bitmap.Config.ARGB_8888).also {
                 val canvas = android.graphics.Canvas(it)
-                canvas.translate(-region.left, -region.top)
+                canvas.translate(-region.left, bottomBand - region.bottom)
                 view.draw(canvas)
             }
         }
@@ -58,7 +59,7 @@ class DmComposerTest {
         compose.setContent {
             view = LocalView.current
             BuildXTheme(appearance = AppAppearance.DARK) {
-                Box(Modifier.fillMaxWidth().height(146.dp).testTag("scene")) {
+                Box(Modifier.fillMaxWidth().height(370.dp).testTag("scene")) {
                     WithDmBackdrop {
                         DmBackdropSource {
                             Box(Modifier.fillMaxSize().background(Color(0xff101c28)))
@@ -106,6 +107,10 @@ class DmComposerTest {
         compose.onNodeWithTag("dm_send").assertIsDisplayed()
         capture("multiline")
         compose.onNodeWithTag("dm_field").performTextClearance()
+        compose.onNodeWithContentDescription("Emoji").performClick()
+        compose.onNodeWithTag("dm_emoji_tray").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Keyboard").performClick()
+        compose.onNodeWithTag("dm_emoji_tray").assertDoesNotExist()
         compose.onNodeWithTag("dm_voice").performClick()
         compose.runOnIdle { assertEquals(true, recording) }
     }
