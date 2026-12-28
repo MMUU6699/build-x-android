@@ -20,6 +20,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Build release
         run: bash gradlew -Dorg.gradle.java.home="$JAVA_HOME" :app:assembleRelease --console=plain
+      - name: Verify release APK
+        run: |
+          apk=app/build/outputs/apk/release/app-release.apk
+          sdk=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$sdk" verify --print-certs "$apk"
+          "$(dirname "$sdk")/aapt" dump badging "$apk" | grep '^package:'
+          sha256sum "$apk"
       - uses: actions/upload-artifact@v4
         with:
           name: BuildX-release
@@ -27,3 +34,4 @@ jobs:
           if-no-files-found: error
       - name: Test send motion
         run: bash gradlew -Dorg.gradle.java.home="$JAVA_HOME" :app:testDebugUnitTest --tests '*DmSendMotionTest' --console=plain
+

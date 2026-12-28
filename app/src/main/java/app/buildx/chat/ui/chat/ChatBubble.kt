@@ -242,9 +242,8 @@ fun rememberAnimatedChatBubbleShape(
 
 /**
  * Hardware-accelerated GPU Canvas bubble surface renderer.
- * Caches the morphed 18.dp/4.dp rounded [Path] once per size/corners and reads
- * [flightProgressProvider] exclusively inside [onDrawBehind], eliminating per-frame
- * recompositions and Path rebuilds during 120fps send flights.
+ * Cache the settled outline. Only the outgoing bubble updates its reusable
+ * path during flight, without recomposing or measuring text on each frame.
  */
 private fun Modifier.drawBubbleSurfaceZeroJank(
     corners: BubbleCornerRadii,
@@ -260,23 +259,29 @@ private fun Modifier.drawBubbleSurfaceZeroJank(
     val tr = (if (isRtl) corners.topStart else corners.topEnd).toPx()
     val br = (if (isRtl) corners.bottomStart else corners.bottomEnd).toPx()
     val bl = (if (isRtl) corners.bottomEnd else corners.bottomStart).toPx()
-    val path = Path().apply {
-        addRoundRect(
+    val path = Path()
+    val capsule = minOf(size.minDimension / 2f, 23.dp.toPx())
+    fun updateOutline(progress: Float) {
+        fun radius(end: Float): CornerRadius {
+            val r = capsule + (end - capsule) * progress
+            return CornerRadius(r, r)
+        }
+        path.reset()
+        path.addRoundRect(
             RoundRect(
-                left = 0f,
-                top = 0f,
-                right = size.width,
-                bottom = size.height,
-                topLeftCornerRadius = CornerRadius(tl, tl),
-                topRightCornerRadius = CornerRadius(tr, tr),
-                bottomRightCornerRadius = CornerRadius(br, br),
-                bottomLeftCornerRadius = CornerRadius(bl, bl)
+                left = 0f, top = 0f, right = size.width, bottom = size.height,
+                topLeftCornerRadius = radius(tl),
+                topRightCornerRadius = radius(tr),
+                bottomRightCornerRadius = radius(br),
+                bottomLeftCornerRadius = radius(bl)
             )
         )
     }
+    updateOutline(1f)
     val strokePx = borderWidth.toPx()
     onDrawBehind {
         val p = flightProgressProvider().coerceIn(0f, 1f)
+        if (flightStartBackgroundColor != null) updateOutline(p)
         val resolvedBg = if (flightStartBackgroundColor != null && p < 0.999f) {
             lerp(flightStartBackgroundColor, targetBackgroundColor, p)
         } else {
@@ -938,6 +943,7 @@ internal fun ChatBubbleCard(
                     }
 
                     ChatInlineMetaTextBlock(
+                        flightProgress = if (isJustSentFlight) sendFlightProgressProvider else null,
                         text = msg.content,
                         textColor = textColor,
                         isRtlContent = item.isRtlContent,
@@ -1107,7 +1113,8 @@ private fun ChatInlineMetaTextBlock(
     deliveredTint: Color,
     readTint: Color,
     failedTint: Color,
-    reduceMotion: Boolean
+    reduceMotion: Boolean,
+    flightProgress: (() -> Float)? = null
 ) {
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
@@ -1265,6 +1272,9 @@ private fun ChatInlineMetaTextBlock(
                 )
             }
             ChatBubbleMetaCluster(
+                modifier = if (flightProgress == null) Modifier else Modifier.graphicsLayer {
+                    alpha = ((flightProgress() - 0.65f) / 0.35f).coerceIn(0f, 1f)
+                },
                 timeText = timeText,
                 isEdited = isEdited,
                 isOwn = isOwn,

@@ -202,7 +202,6 @@ fun DmConversationScreen(
     var viewerMessage by remember { mutableStateOf<DmMessage?>(null) }
     var isChatInfoSheetOpen by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<android.net.Uri?>(null) }
-    val inputBounds = remember(conversationId) { mutableStateOf<Rect?>(null) }
     var composerBoundsInWindow by remember(conversationId) { mutableStateOf<Rect?>(null) }
 
     var isSearchActive by remember { mutableStateOf(false) }
@@ -653,16 +652,11 @@ fun DmConversationScreen(
                             isAttachmentSheetOpen = true
                             onLoadRecentImages()
                         },
-                        onSendClick = {
-                            if (uiState.dmEditingMessage == null) {
-                                composerBoundsInWindow = inputBounds.value
-                            }
-                            onSendMessage()
-                        },
+                        onSendClick = onSendMessage,
                         onVoiceDictationClick = onVoiceDictationClick,
                         chatColors = chatColors,
                         reduceMotion = reduceMotion,
-                        onInputBoundsChanged = { inputBounds.value = it }
+                        onInputBoundsChanged = { composerBoundsInWindow = it }
                     )
                 }
             }

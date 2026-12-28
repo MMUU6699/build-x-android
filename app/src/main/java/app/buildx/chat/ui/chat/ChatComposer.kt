@@ -121,6 +121,8 @@ fun ChatComposer(
     val focusRequester = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     var lastSendClickMs by remember { mutableLongStateOf(0L) }
+    val fieldBounds = remember { mutableStateOf<Rect?>(null) }
+    val lineBounds = remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var lineCount by remember { mutableIntStateOf(1) }
 
     val composerMinHeight = ChatDimens.ComposerCapsuleMinHeight // 46.dp
@@ -387,6 +389,9 @@ fun ChatComposer(
                                     maxLines = ChatDimens.ComposerTextMaxLines,
                                     onTextLayout = { layoutResult ->
                                         lineCount = layoutResult.lineCount
+                                        lineBounds.value = if (lineCount == 1) {
+                                            layoutResult.getLineLeft(0) to layoutResult.getLineRight(0)
+                                        } else null
                                     },
                                     textStyle = ChatTypography.composerInput.copy(
                                         color = colors.primaryText,
@@ -398,7 +403,7 @@ fun ChatComposer(
                                         .fillMaxWidth()
                                         .heightIn(min = 22.dp, max = ChatDimens.ComposerTextMaxHeight)
                                         .onGloballyPositioned { coords ->
-                                            onInputBoundsChanged?.invoke(coords.boundsInWindow())
+                                            fieldBounds.value = coords.boundsInWindow()
                                         }
                                         .focusRequester(focusRequester)
                                 )
@@ -482,6 +487,15 @@ fun ChatComposer(
                                             )
                                         )
                                     }
+                                }
+                                // Freeze the visible line before the draft clears and the
+                                // attachment icon returns. Wrapped drafts use the full field.
+                                fieldBounds.value?.let { field ->
+                                    val line = lineBounds.value
+                                    val source = if (text.isNotBlank() && line != null && line.second > line.first) {
+                                        Rect(field.left + line.first, field.top, field.left + line.second, field.bottom)
+                                    } else field
+                                    onInputBoundsChanged?.invoke(source)
                                 }
                                 onSendClick()
                             }
