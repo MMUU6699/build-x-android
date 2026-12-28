@@ -182,13 +182,13 @@ fun ChatComposer(
         }
         PanelInfo(message.id, title, preview, photo, editing != null)
     }
-    val container = modifier.fillMaxWidth()
+    val container = Modifier.fillMaxWidth()
         .then(if (applyImeInsets) Modifier.windowInsetsPadding(
             WindowInsets.navigationBars.union(WindowInsets.ime)
         ) else Modifier)
         .padding(start = 7.dp, end = 7.dp, top = 4.dp, bottom = 8.dp)
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        Column {
+        Column(modifier = modifier) {
             DmComposerGlass(colors.isDark, container.testTag("dm_composer")) {
                 Column(Modifier.fillMaxWidth()) {
                     ReplyPanel(panel, icons, regularText, reduceMotion, strings.isRtl,

@@ -35,6 +35,8 @@ class DmComposerTest {
         // Robolectric has no hardware frame commit callback for WindowCapture.
         val region = compose.onNodeWithTag("scene").fetchSemanticsNode().boundsInRoot
         val bottomBand = minOf(region.height.toInt(), (region.width * .39f).toInt())
+        val field = compose.onNodeWithTag("dm_field").fetchSemanticsNode().boundsInRoot
+        check(field.top >= region.bottom - bottomBand && field.bottom <= region.bottom) { "Field outside captured area: $field, $region" }
         val bitmap = compose.runOnIdle {
             Bitmap.createBitmap(region.width.toInt(), bottomBand, Bitmap.Config.ARGB_8888).also {
                 val canvas = android.graphics.Canvas(it)
