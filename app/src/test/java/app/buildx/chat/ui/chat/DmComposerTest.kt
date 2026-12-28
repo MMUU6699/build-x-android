@@ -7,7 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -28,9 +28,19 @@ import org.robolectric.annotation.Config
 class DmComposerTest {
     @get:Rule val compose = createComposeRule()
 
+    private lateinit var view: android.view.View
+
     private fun capture(name: String) {
         val dest = System.getenv("DM_CAPTURE_DIR") ?: return
-        val bitmap = compose.onNodeWithTag("scene").captureToImage().asAndroidBitmap()
+        // Robolectric has no hardware frame commit callback for WindowCapture.
+        val region = compose.onNodeWithTag("scene").fetchSemanticsNode().boundsInRoot
+        val bitmap = compose.runOnIdle {
+            Bitmap.createBitmap(region.width.toInt(), region.height.toInt(), Bitmap.Config.ARGB_8888).also {
+                val canvas = android.graphics.Canvas(it)
+                canvas.translate(-region.left, -region.top)
+                view.draw(canvas)
+            }
+        }
         File(dest).mkdirs()
         File(dest, name + ".png").outputStream().use {
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
@@ -46,6 +56,7 @@ class DmComposerTest {
         var sent = ""
         var recording = false
         compose.setContent {
+            view = LocalView.current
             BuildXTheme(appearance = AppAppearance.DARK) {
                 Box(Modifier.fillMaxWidth().height(146.dp).testTag("scene")) {
                     WithDmBackdrop {
@@ -73,6 +84,8 @@ class DmComposerTest {
         compose.onNodeWithTag("dm_panel").assertIsDisplayed()
         capture("reply")
         compose.runOnIdle { reply.value = first.copy(id = "b", content = "الساعة ستة؟") }
+        compose.waitForIdle()
+        capture("switch")
         compose.onNodeWithTag("dm_quote").performClick()
         compose.runOnIdle { assertEquals("b", jumped) }
         compose.onNodeWithTag("dm_close").performClick()
@@ -87,5 +100,13 @@ class DmComposerTest {
             assertEquals("أكيد", sent)
             assertEquals(false, recording)
         }
+        compose.onNodeWithTag("dm_field").performTextInput("   ")
+        compose.onNodeWithTag("dm_voice").assertIsDisplayed()
+        compose.onNodeWithTag("dm_field").performTextReplacement("one\ntwo\nثلاثة")
+        compose.onNodeWithTag("dm_send").assertIsDisplayed()
+        capture("multiline")
+        compose.onNodeWithTag("dm_field").performTextClearance()
+        compose.onNodeWithTag("dm_voice").performClick()
+        compose.runOnIdle { assertEquals(true, recording) }
     }
 }

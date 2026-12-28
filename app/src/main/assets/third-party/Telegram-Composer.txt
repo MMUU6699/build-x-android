@@ -9,6 +9,7 @@ drawable-xxhdpi/dm_ic_ab_reply.webp from drawable-xxhdpi/ic_ab_reply.webp
 drawable-xxhdpi/dm_input_clear.webp from drawable-xxhdpi/input_clear.webp
 drawable-xxhdpi/dm_input_done.webp from drawable-xxhdpi/input_done.webp
 drawable-xxhdpi/dm_input_smile.webp from drawable-xxhdpi/input_smile.webp
+drawable-xxhdpi/dm_input_keyboard.webp from drawable-xxhdpi/input_keyboard.webp
 drawable-xxhdpi/dm_group_edit.webp from drawable-xxhdpi/group_edit.webp
 drawable/dm_plane.xml from drawable/send_plane_24.xml
 drawable/dm_voice.xml adapted to a static vector from raw/voice_and_video.json (initial frame).

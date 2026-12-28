@@ -1,14 +1,29 @@
 package app.buildx.chat.ui.chat
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,10 +52,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,19 +69,29 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.emoji2.emojipicker.EmojiPickerView
 import app.buildx.chat.R
 import app.buildx.chat.data.model.DmMessage
 import app.buildx.chat.data.model.StagedAttachment
@@ -73,24 +99,6 @@ import app.buildx.chat.ui.components.pressScaleClickable
 import app.buildx.chat.ui.theme.BuildXTheme
 import app.buildx.chat.ui.theme.isRtlText
 import coil.compose.AsyncImage
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
-import androidx.compose.runtime.SideEffect
 
 private val inputBlue = Color(0xFF229AF0)
 private val sendEase = CubicBezierEasing(.23f, 1f, .32f, 1f)
@@ -123,7 +131,13 @@ fun ChatComposer(
     val focusRequester = remember { FocusRequester() }
     val fieldBounds = remember { mutableStateOf<Rect?>(null) }
     val lineBounds = remember { mutableStateOf<Pair<Float, Float>?>(null) }
-    var lineCount by remember { mutableIntStateOf(1) }
+    var emojiOpen by remember { mutableStateOf(false) }
+    var editor by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+    // Keep IME composition/selection locally. The view model remains authoritative
+    // when sending, editing, restoring a draft or accepting a transcript.
+    val value = if (editor.text == text) editor else TextFieldValue(text, TextRange(text.length))
+    if (editor !== value) SideEffect { editor = value }
+    BackHandler(enabled = emojiOpen) { emojiOpen = false }
 
     val keyboard = LocalSoftwareKeyboardController.current
     val hasContent = text.isNotBlank() || stagedAttachments.isNotEmpty()
@@ -133,6 +147,7 @@ fun ChatComposer(
     val regularText = if (colors.isDark) Color.White else Color.Black
     LaunchedEffect(replyingTo?.id, editing?.id) {
         if (replyingTo != null || editing != null) {
+            emojiOpen = false
             focusRequester.requestFocus()
             keyboard?.show()
         }
@@ -173,167 +188,208 @@ fun ChatComposer(
         ) else Modifier)
         .padding(start = 7.dp, end = 7.dp, top = 4.dp, bottom = 8.dp)
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        DmComposerGlass(colors.isDark, container.testTag("dm_composer")) {
-            Column(Modifier.fillMaxWidth()) {
-                ReplyPanel(panel, icons, regularText, reduceMotion, strings.isRtl,
-                    onReplyPreviewClick, onCancelReply, onCancelEdit)
-                AnimatedVisibility(
-                    visible = stagedAttachments.isNotEmpty(),
-                    enter = expandVertically(tween(if (reduceMotion) 0 else 250, easing = panelEase)),
-                    exit = shrinkVertically(tween(if (reduceMotion) 0 else 250, easing = panelEase))
-                ) {
-                    val lastAttachments = remember { mutableStateOf(stagedAttachments) }
-                    if (stagedAttachments.isNotEmpty()) SideEffect { lastAttachments.value = stagedAttachments }
-                    LazyRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Column {
+            DmComposerGlass(colors.isDark, container.testTag("dm_composer")) {
+                Column(Modifier.fillMaxWidth()) {
+                    ReplyPanel(panel, icons, regularText, reduceMotion, strings.isRtl,
+                        onReplyPreviewClick, onCancelReply, onCancelEdit)
+                    AnimatedVisibility(
+                        visible = stagedAttachments.isNotEmpty(),
+                        enter = expandVertically(tween(if (reduceMotion) 0 else 250, easing = panelEase)),
+                        exit = shrinkVertically(tween(if (reduceMotion) 0 else 250, easing = panelEase))
                     ) {
-                        items(stagedAttachments.ifEmpty { lastAttachments.value }, key = { it.uri.toString() }) { att ->
-                            Box(modifier = Modifier.size(56.dp)) {
-                                AsyncImage(
-                                    model = att.uri,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .clip(RoundedCornerShape(12.dp))
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .size(20.dp)
-                                        .align(Alignment.TopEnd)
-                                        .padding(2.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.Black.copy(alpha = 0.65f))
-                                        .clickable { onRemoveAttachment(att) },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        painter = painterResource(id = R.drawable.ic_close),
-                                        contentDescription = stringResource(R.string.dm_cancel),
-                                        tint = Color.White,
-                                        modifier = Modifier.size(11.dp)
+                        val lastAttachments = remember { mutableStateOf(stagedAttachments) }
+                        if (stagedAttachments.isNotEmpty()) SideEffect { lastAttachments.value = stagedAttachments }
+                        LazyRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(stagedAttachments.ifEmpty { lastAttachments.value }, key = { it.uri.toString() }) { att ->
+                                Box(modifier = Modifier.size(56.dp)) {
+                                    AsyncImage(
+                                        model = att.uri,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(RoundedCornerShape(12.dp))
                                     )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .align(Alignment.TopEnd)
+                                            .padding(2.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.65f))
+                                            .clickable { onRemoveAttachment(att) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(id = R.drawable.ic_close),
+                                            contentDescription = stringResource(R.string.dm_cancel),
+                                            tint = Color.White,
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 44.dp),
-                    verticalAlignment = Alignment.Bottom
-                ) {
-                    Box(Modifier.padding(start = 2.dp).size(44.dp).clip(CircleShape)
-                        .clickable {
-                            if (onEmojiClick != null) onEmojiClick()
-                            else {
-                                focusRequester.requestFocus()
-                                keyboard?.show()
-                            }
-                        }, contentAlignment = Alignment.Center
+                    Row(
+                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 44.dp),
+                        verticalAlignment = Alignment.Bottom
                     ) {
-                        Icon(painterResource(R.drawable.dm_input_smile), "Emoji",
-                            Modifier.size(28.dp), tint = icons)
-                    }
-                    // Center: Multi-line text field with automatic TextDirection.ContentOrLtr
-                    // and safe horizontal padding so Arabic text never collides with icons
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 44.dp)
-                            .padding(
-                                start = 4.dp,
-                                end = 4.dp,
-                                top = 10.dp,
-                                bottom = 10.dp
-                            ),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        val placeholderAlpha by animateFloatAsState(
-                            targetValue = if (text.isEmpty()) 1f else 0f,
-                            animationSpec = tween(if (reduceMotion) 0 else ChatMotion.PlaceholderFadeMs),
-                            label = "composer_placeholder_alpha"
-                        )
-                        if (text.isEmpty() || placeholderAlpha > 0.01f) {
-                            Text(
-                                text = stringResource(R.string.dm_composer_placeholder),
-                                color = hint,
-                                style = ChatTypography.composerPlaceholder.copy(fontSize = 18.sp, lineHeight = 24.sp),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .graphicsLayer { alpha = placeholderAlpha },
-                                textAlign = if (strings.isRtl) TextAlign.Right else TextAlign.Left
-                            )
-                        }
-
-                        CompositionLocalProvider(
-                            LocalLayoutDirection provides if (effectiveInputRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+                        Box(Modifier.padding(start = 2.dp).size(44.dp).clip(CircleShape)
+                            .clickable {
+                                if (onEmojiClick != null) onEmojiClick()
+                                else if (emojiOpen) {
+                                    emojiOpen = false
+                                    focusRequester.requestFocus()
+                                    keyboard?.show()
+                                } else {
+                                    keyboard?.hide()
+                                    emojiOpen = true
+                                }
+                            }, contentAlignment = Alignment.Center
                         ) {
-                            BasicTextField(
-                                value = text,
-                                onValueChange = { updated ->
-                                    if (updated.isEmpty()) lineCount = 1
-                                    onTextChange(updated)
-                                },
-                                minLines = 1,
-                                maxLines = 6,
-                                onTextLayout = { layoutResult ->
-                                    lineCount = layoutResult.lineCount
-                                    lineBounds.value = if (lineCount == 1) {
-                                        layoutResult.getLineLeft(0) to layoutResult.getLineRight(0)
-                                    } else null
-                                },
-                                textStyle = ChatTypography.composerInput.copy(
-                                    color = regularText,
-                                    fontSize = 18.sp, lineHeight = 24.sp,
-                                    textAlign = if (effectiveInputRtl) TextAlign.Right else TextAlign.Left,
-                                    textDirection = TextDirection.ContentOrLtr
-                                ),
-                                cursorBrush = SolidColor(inputBlue),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 24.dp, max = 144.dp)
-                                    .onGloballyPositioned { coords ->
-                                        fieldBounds.value = coords.boundsInWindow()
-                                    }
-                                    .testTag("dm_field")
-                                    .focusRequester(focusRequester)
-                            )
-                        }
-                    }
-
-                    val clipTime = if (reduceMotion) 0 else 100
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = !showSend,
-                        enter = fadeIn(tween(clipTime)) + expandHorizontally(tween(clipTime)),
-                        exit = fadeOut(tween(clipTime)) + shrinkHorizontally(tween(clipTime))
-                    ) {
-                        Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onAttachClick),
-                            contentAlignment = Alignment.Center) {
-                            Icon(painterResource(R.drawable.dm_msg_input_attach2), "Attach",
-                                Modifier.size(24.dp), tint = icons)
-                        }
-                    }
-                    ComposerAction(showSend, editing != null, reduceMotion, hasContent,
-                        onVoiceDictationClick = onVoiceDictationClick,
-                        onSend = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            // Freeze the visible line before the draft clears and the
-                            // attachment icon returns. Wrapped drafts use the full field.
-                            fieldBounds.value?.let { field ->
-                                val line = lineBounds.value
-                                val source = if (text.isNotBlank() && line != null && line.second > line.first) {
-                                    Rect(field.left + line.first, field.top, field.left + line.second, field.bottom)
-                                } else field
-                                onInputBoundsChanged?.invoke(source)
+                            AnimatedContent(emojiOpen, label = "keyboard_toggle",
+                                transitionSpec = {
+                                    val ms = if (reduceMotion) 0 else 160
+                                    (scaleIn(tween(ms), initialScale = .6f) + fadeIn(tween(ms))) togetherWith
+                                        (scaleOut(tween(ms), targetScale = .6f) + fadeOut(tween(ms)))
+                                }) { open ->
+                                Icon(painterResource(if (open) R.drawable.dm_input_keyboard else R.drawable.dm_input_smile),
+                                    if (open) "Keyboard" else "Emoji", Modifier.size(28.dp), tint = icons)
                             }
-                            onSendClick()
-                        })
+                        }
+                        // Center: Multi-line text field with automatic TextDirection.ContentOrLtr
+                        // and safe horizontal padding so Arabic text never collides with icons
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 44.dp)
+                                .padding(
+                                    start = 4.dp,
+                                    end = 4.dp,
+                                    top = 10.dp,
+                                    bottom = 10.dp
+                                ),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            val placeholderAlpha by animateFloatAsState(
+                                targetValue = if (text.isEmpty()) 1f else 0f,
+                                animationSpec = tween(if (reduceMotion) 0 else ChatMotion.PlaceholderFadeMs),
+                                label = "composer_placeholder_alpha"
+                            )
+                            if (text.isEmpty() || placeholderAlpha > 0.01f) {
+                                Text(
+                                    text = stringResource(R.string.dm_composer_placeholder),
+                                    color = hint,
+                                    style = ChatTypography.composerPlaceholder.copy(fontSize = 18.sp, lineHeight = 24.sp),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .graphicsLayer { alpha = placeholderAlpha },
+                                    textAlign = if (strings.isRtl) TextAlign.Right else TextAlign.Left
+                                )
+                            }
+
+                            CompositionLocalProvider(
+                                LocalLayoutDirection provides if (effectiveInputRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+                            ) {
+                                BasicTextField(
+                                    value = value,
+                                    onValueChange = { updated ->
+                                        editor = updated
+                                        if (text != updated.text) onTextChange(updated.text)
+                                    },
+                                    minLines = 1,
+                                    maxLines = 6,
+                                    onTextLayout = { layoutResult ->
+                                        lineBounds.value = if (layoutResult.lineCount == 1) {
+                                            layoutResult.getLineLeft(0) to layoutResult.getLineRight(0)
+                                        } else null
+                                    },
+                                    textStyle = ChatTypography.composerInput.copy(
+                                        color = regularText,
+                                        fontSize = 18.sp, lineHeight = 24.sp,
+                                        textAlign = if (effectiveInputRtl) TextAlign.Right else TextAlign.Left,
+                                        textDirection = TextDirection.ContentOrLtr
+                                    ),
+                                    cursorBrush = SolidColor(inputBlue),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 24.dp, max = 144.dp)
+                                        .onGloballyPositioned { coords ->
+                                            fieldBounds.value = coords.boundsInWindow()
+                                        }
+                                        .testTag("dm_field")
+                                        .pointerInput(emojiOpen) {
+                                            if (emojiOpen) awaitEachGesture {
+                                                awaitFirstDown(requireUnconsumed = false)
+                                                emojiOpen = false
+                                                keyboard?.show()
+                                            }
+                                        }
+                                        .focusRequester(focusRequester)
+                                )
+                            }
+                        }
+
+                        val clipTime = if (reduceMotion) 0 else 100
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = !showSend,
+                            enter = fadeIn(tween(clipTime)) + expandHorizontally(tween(clipTime)),
+                            exit = fadeOut(tween(clipTime)) + shrinkHorizontally(tween(clipTime))
+                        ) {
+                            Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onAttachClick),
+                                contentAlignment = Alignment.Center) {
+                                Icon(painterResource(R.drawable.dm_msg_input_attach2), "Attach",
+                                    Modifier.size(24.dp), tint = icons)
+                            }
+                        }
+                        ComposerAction(showSend, editing != null, reduceMotion, hasContent,
+                            onVoiceDictationClick = { emojiOpen = false; onVoiceDictationClick() },
+                            onSend = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                // Freeze the visible line before the draft clears and the
+                                // attachment icon returns. Wrapped drafts use the full field.
+                                fieldBounds.value?.let { field ->
+                                    val line = lineBounds.value
+                                    val source = if (text.isNotBlank() && line != null && line.second > line.first) {
+                                        Rect(field.left + line.first, field.top, field.left + line.second, field.bottom)
+                                    } else field
+                                    onInputBoundsChanged?.invoke(source)
+                                }
+                                onSendClick()
+                            })
+                    }
                 }
+            }
+            if (emojiOpen) {
+                // The screen already consumes the IME inset. Do not reserve the same height twice.
+                val ime = WindowInsets.ime
+                val density = LocalDensity.current
+                val keyboardHeight = with(density) { ime.getBottom(this).toDp() }
+                val tray = (254.dp - keyboardHeight).coerceAtLeast(0.dp)
+                val latestInsert by rememberUpdatedState<(String) -> Unit>({ emoji ->
+                    val selection = value.selection
+                    val next = value.text.replaceRange(selection.min, selection.max, emoji)
+                    editor = TextFieldValue(next, TextRange(selection.min + emoji.length))
+                    onTextChange(next)
+                })
+                AndroidView(
+                    modifier = Modifier.fillMaxWidth().height(tray).clipToBounds()
+                        .background(chatColors.pageBackground).testTag("dm_emoji_tray"),
+                    factory = { context ->
+                        EmojiPickerView(context).apply {
+                            setOnEmojiPickedListener { latestInsert(it.emoji) }
+                        }
+                    }
+                )
             }
         }
     }
