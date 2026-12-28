@@ -6,9 +6,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.RenderEffect
-import android.graphics.Shader
-import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -17,10 +14,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -79,12 +74,10 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -105,6 +98,9 @@ import app.buildx.chat.data.model.ReportReason
 import app.buildx.chat.data.model.StagedAttachment
 import app.buildx.chat.ui.chat.ChatBidiFormatter
 import app.buildx.chat.ui.chat.ChatComposer
+import app.buildx.chat.ui.chat.DmMotionHost
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.layout
 import app.buildx.chat.ui.chat.ChatFocusedMessageMenuOverlay
 import app.buildx.chat.ui.chat.ChatHeader
 import app.buildx.chat.ui.chat.ChatListItem
@@ -172,6 +168,7 @@ fun DmConversationScreen(
     onConsumeOpenSearchRequest: () -> Unit = {},
     onShowSnackbar: (String) -> Unit = {},
     onToggleReaction: (String, String) -> Unit = { _, _ -> },
+    currentDmText: (() -> String)? = null,
     todayOverride: java.time.LocalDate? = null
 ) {
     val colors = BuildXTheme.colors
@@ -201,7 +198,7 @@ fun DmConversationScreen(
     var viewerMessage by remember { mutableStateOf<DmMessage?>(null) }
     var isChatInfoSheetOpen by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<android.net.Uri?>(null) }
-    var composerBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
+    var composerBoundsInWindow by remember(conversationId) { mutableStateOf<Rect?>(null) }
 
     var isSearchActive by remember { mutableStateOf(false) }
     var inChatSearchQuery by remember { mutableStateOf("") }
@@ -247,13 +244,6 @@ fun DmConversationScreen(
         }
     }
 
-    val newlyInsertedIds = remember(uiState.justSentClientTempIds, uiState.lastOptimisticMessageId) {
-        buildSet {
-            addAll(uiState.justSentClientTempIds)
-            uiState.lastOptimisticMessageId?.let(::add)
-        }
-    }
-
     val listItems = remember(
         uiState.dmMessages,
         currentUserId,
@@ -261,7 +251,6 @@ fun DmConversationScreen(
         detail?.participants,
         peerIntro,
         strings.isRtl,
-        newlyInsertedIds,
         uiState.dmMessageReactions,
         uiState.dmMyMessageReactions
     ) {
@@ -272,7 +261,6 @@ fun DmConversationScreen(
             participants = detail?.participants.orEmpty(),
             peerIntro = peerIntro,
             defaultRtl = strings.isRtl,
-            newlyInsertedIds = newlyInsertedIds,
             reactionsByMessageId = uiState.dmMessageReactions,
             myReactionsByMessageId = uiState.dmMyMessageReactions
         )
@@ -348,16 +336,15 @@ fun DmConversationScreen(
         }
     }
 
-    val density = LocalDensity.current
     val navAndImeInsets = WindowInsets.navigationBars.union(WindowInsets.ime)
     val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val extraTopBannerDp = (if (isSearchActive) 48.dp else 0.dp) +
         (if (detail?.pinnedMessage != null) 46.dp else 0.dp)
     val stableListTopPadding = statusBarTopDp + 72.dp + extraTopBannerDp + 8.dp
-    // Message viewport applies navAndImeInsets directly; keep bottom content padding stable
-    // against transient reply/edit/typing bars so sending never causes a LazyColumn jump.
-    val stableListBottomPadding = 72.dp
-    val fabBottomOffset = 78.dp
+    // Exclude the keyboard from the measured chrome. Reserve the growing
+    // reply panel and multiline field even when the list is bottom pinned.
+    val composerHeight = remember(conversationId) { mutableIntStateOf(0) }
+    var replyJump by remember(conversationId) { mutableStateOf<String?>(null) }
     val openChatInfoAction = remember(onOpenChatInfo) {
         {
             if (onOpenChatInfo != null) {
@@ -368,11 +355,6 @@ fun DmConversationScreen(
         }
     }
 
-    val menuFocusProgress by animateFloatAsState(
-        targetValue = if (activeMenuItem != null) 1f else 0f,
-        animationSpec = if (reduceMotion) snap() else ChatMotion.interactiveSpring(),
-        label = "dm_menu_focus_blur"
-    )
     val dismissActiveMenu = {
         activeMenuMessageId = null
         activeMenuAnchorInWindow = null
@@ -418,26 +400,7 @@ fun DmConversationScreen(
                 rootBoundsInWindow = coords.boundsInWindow()
             }
     ) {
-        // Single-pass background scaffold (wallpaper + clipped list + top/bottom chrome);
-        // blurred as a single layer on API 31+ when the sharp message context overlay is active.
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && menuFocusProgress > 0.01f) {
-                        val radiusPx = with(density) { (18.dp * menuFocusProgress).toPx() }.coerceAtLeast(0.5f)
-                        Modifier.graphicsLayer {
-                            renderEffect = RenderEffect.createBlurEffect(
-                                radiusPx,
-                                radiusPx,
-                                Shader.TileMode.CLAMP
-                            ).asComposeRenderEffect()
-                        }
-                    } else {
-                        Modifier
-                    }
-                )
-        ) {
+        DmMotionHost(modifier = Modifier.fillMaxSize()) {
             ChatWallpaperLayer(
                 config = uiState.activeDmWallpaper,
                 isDark = colors.isDark,
@@ -446,12 +409,18 @@ fun DmConversationScreen(
                     .fillMaxSize()
                     .zIndex(0f)
             )
-
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .zIndex(1f)
                     .windowInsetsPadding(navAndImeInsets)
+                    // Observe animated panel height during measurement only.
+                    .layout { measurable, constraints ->
+                        val reserved = composerHeight.intValue.takeIf { it > 0 } ?: 56.dp.roundToPx()
+                        val height = (constraints.maxHeight - reserved).coerceAtLeast(0)
+                        val child = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
+                        layout(constraints.maxWidth, constraints.maxHeight) { child.place(0, 0) }
+                    }
                     .clipToBounds()
             ) {
                 ChatMessageList(
@@ -502,10 +471,12 @@ fun DmConversationScreen(
                     onSwipeToReply = onReplyToMessage,
                     onViewProfileClick = onProfileClick,
                     topContentPadding = stableListTopPadding,
-                    bottomContentPadding = stableListBottomPadding,
-                    scrollToBottomFabBottomOffset = fabBottomOffset,
-                    jumpToMessageId = jumpToMessageId,
-                    onConsumeJumpToMessage = onConsumeJumpToMessage,
+                    bottomContentPadding = 10.dp,
+                    scrollToBottomFabBottomOffset = 16.dp,
+                    jumpToMessageId = replyJump ?: jumpToMessageId,
+                    onConsumeJumpToMessage = {
+                        if (replyJump != null) replyJump = null else onConsumeJumpToMessage()
+                    },
                     highlightedMessageId = activeSearchHighlightId,
                     todayOverride = todayOverride,
                     composerFlightBoundsInWindow = composerBoundsInWindow,
@@ -513,7 +484,6 @@ fun DmConversationScreen(
                     modifier = Modifier.fillMaxSize()
                 )
             }
-
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -547,7 +517,6 @@ fun DmConversationScreen(
                     onTogglePinConversation = onTogglePinConversation,
                     onToggleMuteConversation = onToggleMuteConversation
                 )
-
                 AnimatedVisibility(
                     visible = isSearchActive,
                     enter = expandVertically(ChatMotion.layoutGestureSpring()) + fadeIn(ChatMotion.interactiveSpring()),
@@ -591,7 +560,6 @@ fun DmConversationScreen(
                         }
                     )
                 }
-
                 detail?.pinnedMessage?.let { pinned ->
                     DmPinnedMessageBanner(
                         pinnedMessage = pinned,
@@ -599,7 +567,6 @@ fun DmConversationScreen(
                     )
                 }
             }
-
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -608,12 +575,12 @@ fun DmConversationScreen(
                     .background(
                         Brush.verticalGradient(
                             0.0f to Color.Transparent,
-                            0.32f to chatColors.pageBackground.copy(alpha = 0.78f),
-                            1.0f to chatColors.pageBackground.copy(alpha = 0.95f)
+                            0.50f to chatColors.pageBackground.copy(alpha = 0.04f),
+                            1.0f to chatColors.pageBackground.copy(alpha = 0.24f)
                         )
                     )
-                    .padding(top = 12.dp)
                     .windowInsetsPadding(navAndImeInsets)
+                    .onSizeChanged { composerHeight.intValue = it.height }
             ) {
                 AnimatedVisibility(
                     visible = uiState.dmTypingUserIds.isNotEmpty() && !uiState.isVoiceListening,
@@ -625,7 +592,6 @@ fun DmConversationScreen(
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
                     )
                 }
-
                 if (uiState.isVoiceListening) {
                     VoiceDictationBar(
                         amplitudes = uiState.voiceAmplitudes,
@@ -639,11 +605,17 @@ fun DmConversationScreen(
                 } else {
                     ChatComposer(
                         text = uiState.dmComposerText,
+                        currentText = currentDmText,
                         onTextChange = onComposerTextChange,
                         stagedAttachments = uiState.dmStagedAttachments,
                         onRemoveAttachment = onRemoveStagedAttachment,
                         replyingTo = uiState.dmReplyingToMessage,
                         onCancelReply = onCancelReply,
+                        onReplyPreviewClick = { id ->
+                            if (listItems.any { it is ChatListItem.MessageItem && it.message.id == id }) {
+                                replyJump = id
+                            }
+                        },
                         editing = uiState.dmEditingMessage,
                         onCancelEdit = onCancelEdit,
                         onAttachClick = {

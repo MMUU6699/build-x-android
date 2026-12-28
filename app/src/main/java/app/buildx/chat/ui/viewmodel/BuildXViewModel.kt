@@ -2359,6 +2359,7 @@ class BuildXViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
+        flushDmDraft()
         super.onCleared()
         stopVoiceDictationInternal()
     }
@@ -2935,6 +2936,17 @@ class BuildXViewModel(application: Application) : AndroidViewModel(application) 
     private var dmRoomMsgRefreshJob: Job? = null
     private var dmRoomDetailRefreshJob: Job? = null
     private val dmTypingExpiryJobs = mutableMapOf<String, Job>()
+    private var dmDraftSaveJob: Job? = null
+    private var pendingDraft: Pair<String, String>? = null
+
+    private fun flushDmDraft() {
+        dmDraftSaveJob?.cancel()
+        dmDraftSaveJob = null
+        val (id, text) = pendingDraft ?: return
+        pendingDraft = null
+        repository.prefs.edit().putString("dm_draft_$id", text).apply()
+    }
+
     private var dmStopTypingJob: Job? = null
     private var lastDmTypingSentAtMs: Long = 0L
     private var dmAllInboxCache: List<DmInboxItem> = emptyList()
@@ -3488,6 +3500,7 @@ class BuildXViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun enterDmRoom(conversationId: String) {
+        flushDmDraft()
         val currentState = _uiState.value
         BuildXSystemNotificationManager.cancelConversation(getApplication(), conversationId)
         val isSameConversationAlreadyLoaded =
@@ -3943,6 +3956,7 @@ class BuildXViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun leaveDmRoom() {
+        flushDmDraft()
         val prevConvId = _uiState.value.activeDmConversationId
         dmStopTypingJob?.cancel()
         dmTypingExpiryJobs.values.forEach { it.cancel() }
@@ -4051,7 +4065,13 @@ class BuildXViewModel(application: Application) : AndroidViewModel(application) 
         val isEditing = _uiState.value.dmEditingMessage != null
         if (!convId.isNullOrBlank()) {
             if (!isEditing) {
-                repository.prefs.edit().putString("dm_draft_$convId", text).apply()
+                dmDraftSaveJob?.cancel()
+                pendingDraft = convId to text
+                dmDraftSaveJob = viewModelScope.launch {
+                    delay(350L)
+                    dmDraftSaveJob = null
+                    flushDmDraft()
+                }
             }
             dmStopTypingJob?.cancel()
             if (text.isNotBlank()) {
@@ -4098,7 +4118,13 @@ class BuildXViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setDmReplyingTo(message: DmMessage?) {
-        _uiState.update { it.copy(dmReplyingToMessage = message, dmEditingMessage = null) }
+        _uiState.update { state ->
+            val id = state.activeDmConversationId
+            val text = if (state.dmEditingMessage != null && id != null) {
+                state.dmDraftsByConversation[id] ?: repository.prefs.getString("dm_draft_$id", "").orEmpty()
+            } else state.dmComposerText
+            state.copy(dmReplyingToMessage = message, dmEditingMessage = null, dmComposerText = text)
+        }
     }
 
     fun setDmEditing(message: DmMessage?) {
@@ -4135,6 +4161,7 @@ class BuildXViewModel(application: Application) : AndroidViewModel(application) 
 
     fun sendDmMessage(conversationId: String) {
         val state = uiState.value
+        if (state.activeDmConversationId != conversationId) return
         val text = state.dmComposerText.trim()
         val staged = state.dmStagedAttachments
         val replyingTo = state.dmReplyingToMessage
@@ -4148,13 +4175,16 @@ class BuildXViewModel(application: Application) : AndroidViewModel(application) 
                     onSuccess = {
                         applyInboxMutation(
                             extraStateTransform = { s ->
+                                val active = s.activeDmConversationId == conversationId
                                 val updatedMsgs = ChatMessageMapper.applyMessageEditToHistory(
-                                    messages = dmMessagesCache[conversationId] ?: s.dmMessages,
+                                    messages = dmMessagesCache[conversationId] ?: if (active) s.dmMessages else emptyList(),
                                     messageId = editing.id,
                                     newContent = text,
                                     editedAtIso = editedAtIso
                                 )
                                 dmMessagesCache[conversationId] = updatedMsgs
+                                if (!active) return@applyInboxMutation s
+                                val finishEditing = s.dmEditingMessage?.id == editing.id && s.dmComposerText.trim() == text
                                 val updatedDetail = s.activeDmDetail?.let { detail ->
                                     if (detail.pinnedMessage?.id == editing.id) {
                                         val next = detail.copy(
@@ -4168,8 +4198,8 @@ class BuildXViewModel(application: Application) : AndroidViewModel(application) 
                                     ?: repository.prefs.getString("dm_draft_$conversationId", "")
                                     ?: ""
                                 s.copy(
-                                    dmEditingMessage = null,
-                                    dmComposerText = restoredDraft,
+                                    dmEditingMessage = if (finishEditing) null else s.dmEditingMessage,
+                                    dmComposerText = if (finishEditing) restoredDraft else s.dmComposerText,
                                     dmMessages = if (s.activeDmConversationId == conversationId) updatedMsgs else s.dmMessages,
                                     activeDmDetail = updatedDetail
                                 )
@@ -4244,6 +4274,11 @@ class BuildXViewModel(application: Application) : AndroidViewModel(application) 
             localSendStatus = DmSendStatus.SENDING
         )
 
+        if (pendingDraft?.first == conversationId) {
+            dmDraftSaveJob?.cancel()
+            dmDraftSaveJob = null
+            pendingDraft = null
+        }
         repository.prefs.edit().remove("dm_draft_$conversationId").apply()
         val optimisticPreviewText = text.ifBlank {
             when {
