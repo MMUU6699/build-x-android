@@ -198,9 +198,6 @@ fun ChatComposer(
             top = ChatDimens.ComposerOuterPaddingTop,
             bottom = ChatDimens.ComposerOuterPaddingBottom
         )
-        .onGloballyPositioned { coords ->
-            onInputBoundsChanged?.invoke(coords.boundsInWindow())
-        }
 
     val sendPulseScale = remember { Animatable(1f) }
     val micToSendSpring = remember(reduceMotion) {
@@ -400,6 +397,9 @@ fun ChatComposer(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 22.dp, max = ChatDimens.ComposerTextMaxHeight)
+                                        .onGloballyPositioned { coords ->
+                                            onInputBoundsChanged?.invoke(coords.boundsInWindow())
+                                        }
                                         .focusRequester(focusRequester)
                                 )
                             }

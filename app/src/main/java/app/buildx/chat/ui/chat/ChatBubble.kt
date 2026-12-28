@@ -433,38 +433,34 @@ private fun ChatBubbleEntryWrapper(
     val animProgress = remember {
         Animatable(if ((isJustSent || isNewlyReceived) && !reduceMotion) 0f else 1f)
     }
-    val sendAlpha = remember {
-        Animatable(if (isJustSent && !reduceMotion) ChatMotion.SendLiftStartAlpha else 1f)
+    val source = remember(isJustSent) { composerFlightBoundsInWindow }
+    val destination = remember(isJustSent) { mutableStateOf<Rect?>(null) }
+    // Capture the first untransformed placement. Never feed animated coordinates
+    // back into the trajectory when the composer collapses or another send lands.
+    if (isJustSent && destination.value == null && bubbleBoundsInWindow != null &&
+        !bubbleBoundsInWindow.isEmpty
+    ) {
+        androidx.compose.runtime.SideEffect { destination.value = bubbleBoundsInWindow }
     }
 
     LaunchedEffect(isJustSent, isNewlyReceived, reduceMotion) {
         if (reduceMotion) {
             animProgress.snapTo(1f)
-            sendAlpha.snapTo(1f)
             if (isJustSent) onConsumeJustSent()
             if (isNewlyReceived) onConsumeNewlyReceived()
             return@LaunchedEffect
         }
         if (isJustSent) {
             animProgress.snapTo(0f)
-            sendAlpha.snapTo(ChatMotion.SendLiftStartAlpha)
-            coroutineScope {
-                launch {
-                    sendAlpha.animateTo(
-                        targetValue = 1f,
-                        animationSpec = ChatMotion.fastOutBezierTween(durationMillis = ChatMotion.SendFadeDurationMs)
-                    )
-                }
-                launch {
-                    animProgress.animateTo(
-                        targetValue = 1f,
-                        animationSpec = ChatMotion.sendFlightSpring()
-                    )
-                }
-            }
+            animProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = DmSendMotion.DurationMs,
+                    easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0.78f, 0.24f, 1f)
+                )
+            )
             onConsumeJustSent()
         } else if (isNewlyReceived) {
-            sendAlpha.snapTo(1f)
             animProgress.snapTo(0f)
             animProgress.animateTo(
                 targetValue = 1f,
@@ -481,46 +477,29 @@ private fun ChatBubbleEntryWrapper(
     val fallbackXPx = with(density) { ChatMotion.SendLiftStartTranslationX.toPx() }
     val receiveSlidePx = with(density) { ChatMotion.ReceiveEntrySlideY.toPx() }
 
-    // Latch start delta once valid bounds arrive so composer collapse / scroll never jitters mid-flight
-    var latchedStartDelta by remember(isJustSent) { mutableStateOf<Offset?>(null) }
-    val resolvedStartDelta = if (!isJustSent) {
-        Offset.Zero
-    } else {
-        latchedStartDelta ?: run {
-            val cBounds = composerFlightBoundsInWindow
-            val bBounds = bubbleBoundsInWindow
-            if (cBounds != null && bBounds != null && cBounds.height > 0f && bBounds.height > 0f) {
-                val dx = ((cBounds.center.x - bBounds.center.x) * 0.45f).coerceIn(-220f, 220f)
-                val dy = (cBounds.center.y - bBounds.center.y).coerceIn(24f, 240f)
-                Offset(dx, dy).also { latchedStartDelta = it }
-            } else {
-                val signedFallbackX = if (isOwn xor isScreenRtl) -fallbackXPx else fallbackXPx
-                Offset(signedFallbackX, fallbackYPx)
-            }
-        }
-    }
+    val target = destination.value
+    val fallback = Offset(if (isOwn xor isScreenRtl) -fallbackXPx else fallbackXPx, fallbackYPx)
+    val delta = target?.let { DmSendMotion.displacement(source, it, density.density, fallback) }
 
     val graphicsModifier = if (reduceMotion || (!isJustSent && !isNewlyReceived && !animProgress.isRunning)) {
         Modifier
     } else {
         Modifier.graphicsLayer {
             val p = animProgress.value
-            if (p >= 0.999f && sendAlpha.value >= 0.999f) {
+            if (p >= 0.999f) {
                 scaleX = 1f
                 scaleY = 1f
                 translationX = 0f
                 translationY = 0f
                 alpha = 1f
             } else if (isJustSent) {
-                val startScale = ChatMotion.SendFlightStartScale
-                val scale = startScale + (1f - startScale) * p
-                val originX = if (isOwn xor isScreenRtl) 1f else 0f
+                val scale = DmSendMotion.scale(p)
                 scaleX = scale
                 scaleY = scale
-                translationX = resolvedStartDelta.x * (1f - p)
-                translationY = resolvedStartDelta.y * (1f - p)
-                alpha = sendAlpha.value.coerceIn(0f, 1f)
-                transformOrigin = TransformOrigin(originX, 1f)
+                translationX = (delta?.x ?: 0f) * (1f - p)
+                translationY = (delta?.y ?: 0f) * (1f - p)
+                alpha = if (delta == null) 0f else 0.68f + 0.32f * (p * 2f).coerceAtMost(1f)
+                transformOrigin = TransformOrigin(if (isOwn xor isScreenRtl) 1f else 0f, 0.5f)
             } else {
                 val scale = ChatMotion.ReceiveEntryStartScale + (1f - ChatMotion.ReceiveEntryStartScale) * p
                 val originX = if (isScreenRtl) 0.9f else 0.1f
@@ -533,7 +512,7 @@ private fun ChatBubbleEntryWrapper(
         }
     }
 
-    Box(modifier = modifier.then(graphicsModifier)) {
+    Box(modifier = modifier.dmFlightOverlay(isJustSent && !reduceMotion).then(graphicsModifier)) {
         content(progressProvider)
     }
 }

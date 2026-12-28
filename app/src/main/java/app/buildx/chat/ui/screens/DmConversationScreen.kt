@@ -105,6 +105,7 @@ import app.buildx.chat.data.model.ReportReason
 import app.buildx.chat.data.model.StagedAttachment
 import app.buildx.chat.ui.chat.ChatBidiFormatter
 import app.buildx.chat.ui.chat.ChatComposer
+import app.buildx.chat.ui.chat.DmMotionHost
 import app.buildx.chat.ui.chat.ChatFocusedMessageMenuOverlay
 import app.buildx.chat.ui.chat.ChatHeader
 import app.buildx.chat.ui.chat.ChatListItem
@@ -201,7 +202,8 @@ fun DmConversationScreen(
     var viewerMessage by remember { mutableStateOf<DmMessage?>(null) }
     var isChatInfoSheetOpen by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<android.net.Uri?>(null) }
-    var composerBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
+    val inputBounds = remember(conversationId) { mutableStateOf<Rect?>(null) }
+    var composerBoundsInWindow by remember(conversationId) { mutableStateOf<Rect?>(null) }
 
     var isSearchActive by remember { mutableStateOf(false) }
     var inChatSearchQuery by remember { mutableStateOf("") }
@@ -420,7 +422,7 @@ fun DmConversationScreen(
     ) {
         // Single-pass background scaffold (wallpaper + clipped list + top/bottom chrome);
         // blurred as a single layer on API 31+ when the sharp message context overlay is active.
-        Box(
+        DmMotionHost(
             modifier = Modifier
                 .fillMaxSize()
                 .then(
@@ -651,11 +653,16 @@ fun DmConversationScreen(
                             isAttachmentSheetOpen = true
                             onLoadRecentImages()
                         },
-                        onSendClick = onSendMessage,
+                        onSendClick = {
+                            if (uiState.dmEditingMessage == null) {
+                                composerBoundsInWindow = inputBounds.value
+                            }
+                            onSendMessage()
+                        },
                         onVoiceDictationClick = onVoiceDictationClick,
                         chatColors = chatColors,
                         reduceMotion = reduceMotion,
-                        onInputBoundsChanged = { composerBoundsInWindow = it }
+                        onInputBoundsChanged = { inputBounds.value = it }
                     )
                 }
             }
